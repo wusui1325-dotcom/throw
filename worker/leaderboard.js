@@ -46,7 +46,7 @@ export default {
       const intensity = Math.max(1, Math.min(999, Math.floor(Number(body.intensity) || 1)));
       const kills = Math.max(0, Math.min(999999, Math.floor(Number(body.kills) || 0)));
       const maxCombo = Math.max(0, Math.min(9999, Math.floor(Number(body.maxCombo) || 0)));
-      const towerTier = Math.max(0, Math.min(8, Math.floor(Number(body.towerTier) || 0)));
+      const towerTier = Math.max(0, Math.min(14, Math.floor(Number(body.towerTier) || 0)));
 
       const raw = await env.THROW_LB.get('top_scores');
       const list = raw ? JSON.parse(raw) : [];
