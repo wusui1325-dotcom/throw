@@ -1,37 +1,49 @@
 // ============================================================
-// THROW v4.0 — Cartoon Pirate Siege Engine (High-FPS Overhaul)
+// THROW v5.0 — 120Hz CCD Physics, Kinetic Damage, 3-Section
+// Castle Structural Failure & Tactical Pirate Fleet AI Engine
 // ============================================================
 
 import {
-  GRAVITY, API_BASE, SAVE_KEY,
+  GRAVITY, API_BASE,
   TOWER_TIERS, LAUNCHER_DEFS, PROJECTILE_DEFS, SKILL_DEFS,
   ADDON_DEFS, FORGE_DEFS, WEATHER_STATES, ENEMY_TYPES,
   getEnemyHpScale, getEnemyDmgScale, getBountyScale,
   getDayDuration, getDayKillTarget, getEnemyCaps,
   getForgePowerMult, getForgeReloadMult, getForgeGreedMult,
-  getForgePlatingMult, getMagnetGoldMult, getProjectileLevelMult,
+  getMagnetGoldMult, getProjectileLevelMult,
   getProjectileUpgradeCost, getAddonUpgradeCost, getForgeUpgradeCost,
   getSkillCost, getShipDeckY,
-} from './config.js?v=4.0';
-import { ICONS, getTowerTierIcon } from './icons.js?v=4.0';
-import { sound } from './audio.js?v=4.0';
+} from './config.js?v=5.0';
+import { ICONS, getTowerTierIcon } from './icons.js?v=5.0';
+import { sound } from './audio.js?v=5.0';
+import {
+  FIXED_DT, clamp, stepBallistic, solveBallisticVelocity,
+  sweepSegmentCircle, sweepSegmentEllipse, sweepSegmentAABB,
+  computeImpactKinematics, reflectProjectile, tryWaterSkip,
+  applyShipImpactImpulse,
+} from './physics.js?v=5.0';
+import {
+  calculateKineticDamage, createCastleStructure, syncCastleTotalHp,
+  applyEnemyHitToCastle, stepCastleStructure, repairCastleStructure,
+  upgradeCastleStructure,
+} from './damage.js?v=5.0';
+import {
+  pickTacticalSlot, interruptEnemyTelegraph, stepEnemiesAI,
+} from './enemy_ai.js?v=5.0';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
-} from './backdrop.js?v=4.0';
+} from './backdrop.js?v=5.0';
 import {
   drawCastleTower, drawCatapultAndDefender, drawShieldDome,
   drawEnemyEntity, drawSinkingShips, drawRollingStones,
   drawRagdolls, drawProjectiles, drawSupplyCrates, drawMines,
-  drawSkillsAndFX, drawAimTrajectory, drawSkillTargetingOverlay, drawPopups,
-} from './renderer.js?v=4.0';
+  drawSkillsAndFX, drawMechanicRepairBeams, drawAimTrajectory,
+  drawSkillTargetingOverlay, drawPopups,
+} from './renderer.js?v=5.0';
 
-// ============================================================
-// HELPERS
-// ============================================================
-function clamp(v, min, max) {
-  return v < min ? min : v > max ? max : v;
-}
+const SAVE_KEY = 'throw_autosave_v5';
+
 function distSq(x1, y1, x2, y2) {
   const dx = x1 - x2;
   const dy = y1 - y2;
@@ -64,6 +76,9 @@ const dom = {
   towerPill: document.getElementById('towerPill'),
   towerTierIcon: document.getElementById('towerTierIcon'),
   towerTierBadge: document.getElementById('towerTierBadge'),
+  secParapetDot: document.getElementById('secParapetDot'),
+  secMidDot: document.getElementById('secMidDot'),
+  secBaseDot: document.getElementById('secBaseDot'),
   coinText: document.getElementById('coinText'),
   coinShopBtn: document.getElementById('coinShopBtn'),
   weatherIcon: document.getElementById('weatherIcon'),
@@ -98,6 +113,7 @@ const dom = {
   resumeBtn: document.getElementById('resumeBtn'),
   pauseRestartBtn: document.getElementById('pauseRestartBtn'),
   gameOverModal: document.getElementById('gameOverModal'),
+  gameOverReason: document.getElementById('gameOverReason'),
   finalTime: document.getElementById('finalTime'),
   finalIntensity: document.getElementById('finalIntensity'),
   finalKills: document.getElementById('finalKills'),
@@ -131,7 +147,6 @@ let shopTab = 'tower';
 let autoSaveAccum = 0;
 let nextEntityId = 1;
 
-// Cached HUD state & DOM maps (eliminates 99% of per-frame DOM thrashing!)
 const hudCache = Object.create(null);
 const projBtnMap = new Map();
 const skillBtnMap = new Map();
@@ -163,7 +178,6 @@ function resizeCanvas() {
   } else {
     L.worldW = 1280;
     L.worldH = 720;
-    // Cover-fit horizontally/vertically with clean margins so landscape fills screen richly
     L.scale = Math.min(vw / L.worldW, vh / L.worldH);
     L.offsetX = (vw - L.worldW * L.scale) * 0.5;
     L.offsetY = (vh - L.worldH * L.scale) * 0.5;
@@ -179,14 +193,16 @@ function resizeCanvas() {
   invalidateBackdropCache();
 
   if (state && state.enemies) {
-    const towerEdge = L.towerX + L.towerW * 0.5 + 48;
-    const minS = towerEdge + 60;
-    const maxS = L.worldW - 95;
+    const minS = L.towerX + L.towerW * 0.5 + 115;
+    const maxS = L.worldW - 85;
     for (let i = 0; i < state.enemies.length; i++) {
       const e = state.enemies[i];
       e.stopX = clamp(e.stopX, minS, maxS);
       if (e.stopped) e.x = clamp(e.x, minS, maxS);
-      if (e.cfg.air && !e.crashing) e.y = clamp(e.y, 115, L.seaY - 220);
+      if (e.cfg.air && !e.crashing) {
+        e.cruiseY = clamp(e.cruiseY || e.y, 120, L.seaY - 240);
+        e.y = clamp(e.y, 115, L.seaY - 220);
+      }
     }
   }
 }
@@ -206,7 +222,7 @@ function hydrateStaticIcons() {
 }
 
 // ============================================================
-// STATE INITIALIZATION & AUTO-SAVE (v4)
+// STATE INITIALIZATION & AUTO-SAVE (v5)
 // ============================================================
 function createInitialState() {
   const projectiles = {};
@@ -224,10 +240,9 @@ function createInitialState() {
     skills[def.id] = { count: 0, cd: 0 };
   });
 
-  const addons = { ballista: 0, aa: 0, magnet: 0, repairbot: 0, mortar: 0, stabilizer: 0 };
-  const forge = { power: 0, reload: 0, greed: 0, plating: 0 };
+  const castle = createCastleStructure(0);
 
-  return {
+  const st = {
     elapsed: 0,
     day: 1,
     dayTime: 0,
@@ -242,6 +257,7 @@ function createInitialState() {
     towerHp: TOWER_TIERS[0].maxHp,
     towerMaxHp: TOWER_TIERS[0].maxHp,
     towerArmor: TOWER_TIERS[0].armor,
+    castle,
     towerDents: [],
     towerCracks: [],
     collapsing: false,
@@ -253,8 +269,8 @@ function createInitialState() {
     selectedProj: 'stone',
     projectiles,
     skills,
-    addons,
-    forge,
+    addons: { ballista: 0, aa: 0, magnet: 0, repairbot: 0, mortar: 0, stabilizer: 0 },
+    forge: { power: 0, reload: 0, greed: 0, plating: 0 },
     launcher: 'catapult',
     unlockedLaunchers: { catapult: true },
     gameSpeed: 1,
@@ -262,18 +278,21 @@ function createInitialState() {
     aaTimer: 0,
     mortarTimer: 0,
     repairTick: 0,
-    // Weather & Ambient
+    // Weather & Two-Plane Volumetric Clouds
     weatherIdx: 0,
     weatherTimer: 36,
     windX: 0,
     targetWindX: 0,
     lightningFlash: 0,
-    clouds: Array.from({ length: 6 }, (_, i) => ({
-      x: 120 + i * 240,
-      y: 65 + (i % 3) * 44,
-      r: 22 + (i % 3) * 8,
-      speed: 7 + (i % 4) * 3.5,
-    })),
+    clouds: [
+      { x: 160, y: 120, r: 24, speed: 3.5, far: true },
+      { x: 540, y: 98, r: 28, speed: 4.0, far: true },
+      { x: 960, y: 112, r: 25, speed: 3.2, far: true },
+      { x: 120, y: 74, r: 26, speed: 8.5, far: false },
+      { x: 430, y: 58, r: 22, speed: 10.5, far: false },
+      { x: 760, y: 78, r: 30, speed: 7.5, far: false },
+      { x: 1080, y: 66, r: 24, speed: 9.5, far: false },
+    ],
     birds: Array.from({ length: 4 }, (_, i) => ({
       x: 240 + i * 270,
       y: 115 + i * 28,
@@ -285,7 +304,7 @@ function createInitialState() {
       y: Math.random() * 900,
       len: 14 + Math.random() * 12,
     })),
-    // Entities & FX Pools
+    // Entities & Bounded Pools
     enemies: [],
     enemyMap: new Map(),
     sinking: [],
@@ -307,7 +326,7 @@ function createInitialState() {
     plumes: [],
     ripples: [],
     // Spawning & Clear Rush
-    spawnTimer: 1.8, // Gentle 1.8s grace moment on fresh start
+    spawnTimer: 1.8,
     hasSpawnedAny: false,
     rushTimer: 0,
     rushMax: 2.8,
@@ -334,6 +353,8 @@ function createInitialState() {
     pointerWorldX: L.worldW * 0.58,
     pointerWorldY: L.seaY - 40,
   };
+  syncCastleTotalHp(st);
+  return st;
 }
 
 function saveProgress() {
@@ -341,7 +362,7 @@ function saveProgress() {
   const doSave = () => {
     try {
       const payload = {
-        v: 4,
+        v: 5,
         elapsed: state.elapsed,
         day: state.day,
         dayTime: state.dayTime,
@@ -353,9 +374,7 @@ function saveProgress() {
         maxCombo: state.maxCombo,
         comboTimer: state.comboTimer,
         towerTier: state.towerTier,
-        towerHp: state.towerHp,
-        towerMaxHp: state.towerMaxHp,
-        towerArmor: state.towerArmor,
+        castle: state.castle,
         towerDents: state.towerDents,
         towerCracks: state.towerCracks,
         shieldTimer: state.shieldTimer,
@@ -376,15 +395,10 @@ function saveProgress() {
         mines: state.mines,
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore storage quota issues
-    }
+    } catch {}
   };
-  if (typeof requestIdleCallback === 'function') {
-    requestIdleCallback(doSave, { timeout: 600 });
-  } else {
-    doSave();
-  }
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(doSave, { timeout: 600 });
+  else doSave();
 }
 
 function clearProgress() {
@@ -396,9 +410,12 @@ function loadSavedProgress() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const d = JSON.parse(raw);
-    if (!d || d.v !== 4 || typeof d.elapsed !== 'number' || d.towerHp <= 0) return false;
+    if (!d || d.v !== 5 || typeof d.elapsed !== 'number' || !d.castle?.sections) return false;
+    const s = d.castle.sections;
+    if (s.base.hp <= 0 || s.mid.hp <= 0 || s.parapet.hp <= 0) return false;
 
     const base = createInitialState();
+    const tierId = clamp(d.towerTier || 0, 0, TOWER_TIERS.length - 1);
     Object.assign(base, {
       elapsed: d.elapsed,
       day: Math.max(1, d.day || 1),
@@ -410,10 +427,9 @@ function loadSavedProgress() {
       combo: d.combo || 0,
       maxCombo: d.maxCombo || 0,
       comboTimer: d.comboTimer || 0,
-      towerTier: clamp(d.towerTier || 0, 0, TOWER_TIERS.length - 1),
-      towerHp: d.towerHp,
-      towerMaxHp: d.towerMaxHp || TOWER_TIERS[d.towerTier || 0].maxHp,
-      towerArmor: d.towerArmor ?? TOWER_TIERS[d.towerTier || 0].armor,
+      towerTier: tierId,
+      towerArmor: TOWER_TIERS[tierId].armor,
+      castle: d.castle,
       towerDents: Array.isArray(d.towerDents) ? d.towerDents.sort((a, b) => a.yRel - b.yRel) : [],
       towerCracks: Array.isArray(d.towerCracks) ? d.towerCracks : [],
       shieldTimer: d.shieldTimer || 0,
@@ -427,30 +443,13 @@ function loadSavedProgress() {
       gameSpeed: [1, 2, 3].includes(d.gameSpeed) ? d.gameSpeed : 1,
       hintDismissed: true,
     });
+    syncCastleTotalHp(base);
 
-    if (d.projectiles) {
-      Object.keys(base.projectiles).forEach((k) => {
-        if (d.projectiles[k]) Object.assign(base.projectiles[k], d.projectiles[k]);
-      });
-    }
-    if (d.selectedProj && base.projectiles[d.selectedProj]?.unlocked) {
-      base.selectedProj = d.selectedProj;
-    }
-    if (d.skills) {
-      Object.keys(base.skills).forEach((k) => {
-        if (d.skills[k]) Object.assign(base.skills[k], d.skills[k]);
-      });
-    }
-    if (d.addons) {
-      Object.keys(base.addons).forEach((k) => {
-        if (typeof d.addons[k] === 'number') base.addons[k] = d.addons[k];
-      });
-    }
-    if (d.forge) {
-      Object.keys(base.forge).forEach((k) => {
-        if (typeof d.forge[k] === 'number') base.forge[k] = d.forge[k];
-      });
-    }
+    if (d.projectiles) Object.keys(base.projectiles).forEach((k) => { if (d.projectiles[k]) Object.assign(base.projectiles[k], d.projectiles[k]); });
+    if (d.selectedProj && base.projectiles[d.selectedProj]?.unlocked) base.selectedProj = d.selectedProj;
+    if (d.skills) Object.keys(base.skills).forEach((k) => { if (d.skills[k]) Object.assign(base.skills[k], d.skills[k]); });
+    if (d.addons) Object.keys(base.addons).forEach((k) => { if (typeof d.addons[k] === 'number') base.addons[k] = d.addons[k]; });
+    if (d.forge) Object.keys(base.forge).forEach((k) => { if (typeof d.forge[k] === 'number') base.forge[k] = d.forge[k]; });
     if (d.unlockedLaunchers) Object.assign(base.unlockedLaunchers, d.unlockedLaunchers);
     if (d.launcher && base.unlockedLaunchers[d.launcher]) base.launcher = d.launcher;
 
@@ -469,7 +468,7 @@ function loadSavedProgress() {
 }
 
 // ============================================================
-// PHYSICS, COMBO & FX HELPERS
+// HELPERS & FX CALLBACK BRIDGE
 // ============================================================
 function getWaveY(x) {
   const w = WEATHER_STATES[state.weatherIdx] || WEATHER_STATES[0];
@@ -502,7 +501,8 @@ function getEffectiveWind() {
 function getEffectiveReload(def) {
   const forgeReload = getForgeReloadMult(state.forge.reload);
   const overdrive = state.overdriveTimer > 0 ? 0.52 : 1.0;
-  return Math.max(0.16, def.reload * forgeReload * overdrive);
+  const staggerPenalty = (state.castle && state.castle.defenderStagger > 0) ? 1.45 : 1.0;
+  return Math.max(0.16, def.reload * forgeReload * overdrive * staggerPenalty);
 }
 function getProjectileDamage(def, level) {
   return Math.round(
@@ -513,7 +513,6 @@ function getProjectileDamage(def, level) {
   );
 }
 function getSkillDamageScale() {
-  // Skills stay potent at every Day by combining Day scaling + Forge Power!
   return Math.sqrt(getEnemyHpScale(state.day)) * Math.pow(getForgePowerMult(state.forge.power), 0.72);
 }
 
@@ -592,13 +591,11 @@ function spawnCoinBurst(x, y, rawCoins) {
   const perPiece = Math.floor(finalAmount / pieces);
   let rem = finalAmount - perPiece * pieces;
 
-  // Hard cap active coin entities for performance: excess goes directly to wallet!
   if (state.coinDrops.length >= 34) {
     state.coins += finalAmount;
     addPopup(x, y - 24, `+${formatCompact(finalAmount)}G`, '#ffe066', 15);
     return;
   }
-
   for (let i = 0; i < pieces; i++) {
     const val = perPiece + (rem > 0 ? 1 : 0);
     if (rem > 0) rem -= 1;
@@ -606,9 +603,7 @@ function spawnCoinBurst(x, y, rawCoins) {
       x, y,
       vx: (Math.random() - 0.5) * 165,
       vy: -155 - Math.random() * 135,
-      val,
-      life: 0,
-      spin: Math.random() * Math.PI * 2,
+      val, life: 0, spin: Math.random() * Math.PI * 2,
     });
   }
   addPopup(x, y - 24, `+${formatCompact(finalAmount)}G`, '#ffe066', 15);
@@ -616,51 +611,86 @@ function spawnCoinBurst(x, y, rawCoins) {
 function spawnRagdoll(x, y, vx, vy, bandana = null) {
   if (state.ragdolls.length >= 16) state.ragdolls.shift();
   state.ragdolls.push({
-    x, y, vx, vy, bandana,
-    rot: 0,
+    x, y, vx, vy, bandana, rot: 0,
     vrot: (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 7),
     life: 2.0,
   });
 }
 
 // ============================================================
-// ENEMY SPAWNING WITH POPULATION CAP & SMART SLOT SPACING
+// CASTLE COLLAPSE SEQUENCE (TAILORED TO EXACT FAILURE MODE!)
 // ============================================================
-function pickSpacedStopPos(isAir, isKamikaze) {
-  const towerEdge = L.towerX + L.towerW * 0.5 + 52;
-  if (isKamikaze) return { x: towerEdge + 6, y: L.seaY };
+function startTowerCollapse(mode = 'base_shear', reason = '城堡結構受創崩塌！') {
+  if (state.collapsing) return;
+  clearProgress();
+  state.collapsing = true;
+  state.collapseTimer = 1.85;
+  state.shake = 18;
+  state.castle.collapseMode = mode;
+  state.castle.collapseReason = reason;
+  cancelSkillTargeting();
+  sound.playExplosion();
 
-  const minX = towerEdge + (isAir ? 130 : 85);
-  const maxX = L.worldW - (isAir ? 140 : 105);
-  const minY = 128;
-  const maxY = L.seaY - (L.isPortrait ? 245 : 275);
+  const tier = TOWER_TIERS[state.towerTier];
+  const towerH = L.towerBaseY - L.towerTopY;
+  const rows = 5;
+  const segH = towerH / rows;
+  state.collapseBlocks = [];
 
-  let bestX = minX + Math.random() * (maxX - minX);
-  let bestY = isAir ? (minY + Math.random() * (maxY - minY)) : L.seaY;
-  let bestScore = -1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < 2; c++) {
+      let vx = (c === 0 ? -1 : 1) * (36 + Math.random() * 80) + (rows - r) * 22;
+      let vy = -45 - Math.random() * 105;
+      let vrot = (Math.random() - 0.3) * 4.5;
 
-  // Sample 9 candidate slots and pick the one farthest from same-domain enemies
-  for (let s = 0; s < 9; s++) {
-    const cx = minX + ((s + 0.25 + Math.random() * 0.5) / 9) * (maxX - minX);
-    const cy = isAir ? (minY + Math.random() * (maxY - minY)) : L.seaY;
-    let nearest = 999999;
-    for (let i = 0; i < state.enemies.length; i++) {
-      const other = state.enemies[i];
-      if (other.dead || other.cfg.air !== isAir) continue;
-      const dx = Math.abs(other.stopX - cx);
-      const dy = isAir ? Math.abs(other.y - cy) * 1.4 : 0;
-      const d = dx + dy;
-      if (d < nearest) nearest = d;
-    }
-    if (nearest > bestScore) {
-      bestScore = nearest;
-      bestX = cx;
-      bestY = cy;
+      if (mode === 'over_tilt') {
+        // Whole tower topples strongly seaward (right)!
+        vx = 95 + (rows - r) * 52 + Math.random() * 35;
+        vy = -25 - r * 12;
+        vrot = 2.6 + Math.random() * 2.2;
+      } else if (mode === 'parapet_collapse' && r <= 1) {
+        // Upper parapet blasts right off into the sea
+        vx = 130 + Math.random() * 95;
+        vy = -120 - Math.random() * 90;
+      } else if (mode === 'mid_snap' && r <= 2) {
+        // Upper half shears sideways from mid-wall snap
+        vx = 110 + (3 - r) * 45;
+        vy = -65 - Math.random() * 70;
+      }
+
+      state.collapseBlocks.push({
+        x: L.towerX - L.towerW * 0.25 + c * (L.towerW * 0.5),
+        y: L.towerTopY + r * segH + segH * 0.5,
+        w: L.towerW * 0.48,
+        h: segH * 0.92,
+        vx, vy, rot: 0, vrot,
+        color: r === 4 ? '#9aa4ae' : tier.primary,
+      });
     }
   }
-  return { x: bestX, y: bestY };
+  spawnRagdoll(L.catapultX - 28, L.towerTopY - 24, mode === 'over_tilt' ? 140 : -75, -250, '#29b6f6');
+  spawnParticles(L.towerX, L.towerTopY + towerH * 0.5, 32, { color: '#ffe6b0', speed: 215, gravity: 280, size: 4.5, life: 0.95 });
+  addPopup(L.towerX + 65, L.towerTopY - 20, mode === 'over_tilt' ? '城堡傾覆！' : mode === 'parapet_collapse' ? '頂層坍塌！' : '城牆崩裂！', '#ff5252', 19);
 }
 
+function openGameOverModal() {
+  state.gameOver = true;
+  if (dom.gameOverReason) {
+    dom.gameOverReason.textContent = state.castle.collapseReason || '海盜艦隊衝破了海岸防線';
+  }
+  dom.finalTime.textContent = formatTime(state.elapsed);
+  dom.finalIntensity.textContent = `Day ${state.day}`;
+  dom.finalKills.textContent = state.kills;
+  dom.finalCombo.textContent = state.maxCombo;
+  dom.playerNameInput.value = localStorage.getItem('throw_player_name') || '';
+  dom.submitScoreBtn.disabled = false;
+  dom.submitStatus.classList.add('hidden');
+  dom.gameOverModal.classList.remove('hidden');
+}
+
+// ============================================================
+// ENEMY SPAWNING WITH ROLE RANGE BANDS & STRICT CAPS
+// ============================================================
 function getActiveDomainCounts() {
   let total = 0, air = 0, sea = 0, boss = 0;
   for (let i = 0; i < state.enemies.length; i++) {
@@ -678,7 +708,6 @@ function spawnEnemy(forceType = null, originX = null) {
   const caps = getEnemyCaps(day, L.isPortrait);
   const counts = getActiveDomainCounts();
 
-  // Strictly enforce enemy population cap!
   if (!forceType && counts.total >= caps.totalMax) return null;
   if (forceType === 'dreadnought' && counts.boss >= caps.bossMax) return null;
   if (forceType && forceType !== 'dreadnought' && counts.total >= caps.totalMax) return null;
@@ -691,7 +720,6 @@ function spawnEnemy(forceType = null, originX = null) {
       if (cfg.boss || cfg.weight <= 0 || day < cfg.minDay) continue;
       if (cfg.air && counts.air >= caps.airMax) continue;
       if (!cfg.air && counts.sea >= caps.seaMax) continue;
-      // Slightly increase weight of newer unlocked enemy types for exciting variety!
       const recencyBoost = day - cfg.minDay <= 2 ? 1.35 : 1.0;
       const w = cfg.weight * recencyBoost;
       pool.push({ k, w });
@@ -713,7 +741,8 @@ function spawnEnemy(forceType = null, originX = null) {
   const speedScale = (1 + Math.min(0.45, (day - 1) * 0.025)) * (L.isPortrait ? 0.76 : 1.0);
 
   const maxHp = Math.round(cfg.hp * hpScale);
-  const slot = pickSpacedStopPos(cfg.air, cfg.kamikaze);
+  const slot = pickTacticalSlot(cfg, state, L);
+  const maxBalloonHp = cfg.hasBalloon ? Math.round(cfg.balloonHp * hpScale) : 0;
 
   const weapons = (cfg.weapons || []).map((w) => ({
     ...w,
@@ -739,6 +768,7 @@ function spawnEnemy(forceType = null, originX = null) {
     dead: false,
     x: originX !== null ? originX : (L.worldW + cfg.width * 0.65 + Math.random() * 45),
     y: cfg.air ? slot.y : L.seaY,
+    cruiseY: slot.y,
     hp: maxHp,
     maxHp,
     armor: Math.round(cfg.armor * (1 + (day - 1) * 0.14)),
@@ -747,13 +777,26 @@ function spawnEnemy(forceType = null, originX = null) {
     bounty: Math.round(cfg.bounty * bountyScale),
     stopX: slot.x,
     stopped: false,
+    // Rigid-body buoyancy & flooding state
+    heaveVel: 0,
+    pitchVel: 0,
+    surgeVx: 0,
+    listAngle: 0,
+    listDir: Math.random() < 0.5 ? -1 : 1,
+    floodLevel: 0,
+    floodRate: 0,
     // Component hit points
-    balloonHp: cfg.hasBalloon ? Math.round(cfg.balloonHp * hpScale) : 0,
+    balloonHp: maxBalloonHp,
+    maxBalloonHp,
     sailHp: cfg.hasSail ? Math.round(cfg.sailHp * hpScale) : 0,
     shieldHp: cfg.hasShield ? Math.round(cfg.shieldHp * hpScale) : 0,
     crashing: false,
-    crashVy: 0,
-    healTimer: cfg.healer ? 3.0 : 0,
+    // Tactical AI states
+    passDir: -1,
+    healTimer: cfg.healer ? 2.8 : 0,
+    healBeamTargetId: null,
+    bossPhase: 1,
+    staggerTimer: 0,
     deployed: false,
     // Status & visuals
     burnTimer: 0,
@@ -762,7 +805,6 @@ function spawnEnemy(forceType = null, originX = null) {
     hitFlash: 0,
     fireRecoil: 0,
     bobPhase: Math.random() * Math.PI * 2,
-    listAngle: 0,
     cracks: [],
     crew,
     weapons,
@@ -776,20 +818,21 @@ function spawnEnemy(forceType = null, originX = null) {
 }
 
 // ============================================================
-// MULTI-PART ENEMY DAMAGE, COMPONENT DESTRUCTION & SINKING
+// MULTI-PART KINETIC DAMAGE, FLOODING & CCD COLLISION
 // ============================================================
-function killCrewMember(enemy, crewObj, kickVx, kickVy, reason = '擊飛海盜！') {
+function killCrewMember(enemy, crewObj, kickVx, kickVy, isHeadshot = false) {
   if (!crewObj.alive || enemy.dead) return;
   crewObj.alive = false;
   registerComboHit();
   const cx = enemy.x + crewObj.ox;
   const cy = enemy.y + crewObj.oy - 12;
   spawnRagdoll(cx, cy, kickVx, kickVy, crewObj.bandana);
-  spawnParticles(cx, cy, 8, { color: '#fff3d6', speed: 140, life: 0.42 });
-  const crewCoin = Math.max(4, Math.round(enemy.bounty * 0.25));
+  spawnParticles(cx, cy, isHeadshot ? 12 : 8, { color: isHeadshot ? '#ffd54f' : '#fff3d6', speed: 155, life: 0.45 });
+  const mult = isHeadshot ? 0.38 : 0.25;
+  const crewCoin = Math.max(5, Math.round(enemy.bounty * mult));
   spawnCoinBurst(cx, cy, crewCoin);
-  addPopup(cx, cy - 26, reason, '#ffe066', 14);
-  sound.playHit(false);
+  addPopup(cx, cy - 28, isHeadshot ? '精準爆頭！' : '擊飛海盜！', isHeadshot ? '#ffab40' : '#ffe066', isHeadshot ? 16 : 14);
+  sound.playHit(isHeadshot);
 }
 
 function damageEnemyWeapon(enemy, wObj, rawDmg) {
@@ -801,6 +844,7 @@ function damageEnemyWeapon(enemy, wObj, rawDmg) {
   spawnParticles(wx, wy, 7, { color: '#ffd54f', speed: 150, life: 0.4 });
   if (wObj.hp <= 0) {
     wObj.destroyed = true;
+    wObj.windup = 0;
     sound.playExplosion();
     spawnDebris(wx, wy, 6, '#5a636e', 20);
     addPopup(wx, wy - 22, '火砲摧毀！', '#ffab40', 14);
@@ -815,19 +859,44 @@ function damageEnemyHull(enemy, rawDmg, opts = {}) {
   if (enemy.dead) return false;
   const {
     ignoreArmor = false,
+    armorPen = 0,
+    dmgType = 'blunt',
     burnDps = 0,
     burnDur = 0,
     hitX = enemy.x,
     hitY = enemy.y - 14,
     breachForce = false,
+    keNorm = 1.0,
+    cosTheta = 1.0,
+    isRawFinal = false,
   } = opts;
 
-  const effectiveArmor = ignoreArmor ? 0 : enemy.armor;
-  // Armor smoothly reduces damage (never reduces below 35% of rawDmg)
-  const armorMit = effectiveArmor > 0 ? Math.min(rawDmg * 0.65, effectiveArmor * 0.45) : 0;
-  const dmg = Math.max(4, Math.round(rawDmg - armorMit));
+  let dmg;
+  let isHeavy = breachForce;
+  if (isRawFinal) {
+    dmg = Math.max(3, Math.round(rawDmg));
+  } else {
+    const calc = calculateKineticDamage({
+      baseDamage: rawDmg,
+      dmgType,
+      armorPen: ignoreArmor ? 1.0 : armorPen,
+      targetMaterial: enemy.cfg.wood ? 'wood' : 'iron',
+      targetArmor: enemy.armor,
+      keNorm,
+      cosTheta,
+    });
+    dmg = calc.finalDmg;
+    if (calc.isHeavyHit) isHeavy = true;
+  }
+
   enemy.hp -= dmg;
   enemy.hitFlash = 0.13;
+
+  // Heavy kinetic or waterline strikes breach the hull & trigger active flooding!
+  if (!enemy.cfg.air && (isHeavy || dmg >= enemy.maxHp * 0.34)) {
+    const floodAdd = clamp(dmg / Math.max(40, enemy.maxHp) * 0.24, 0.04, 0.22);
+    enemy.floodRate = Math.min(0.45, (enemy.floodRate || 0) + floodAdd);
+  }
 
   if (enemy.cracks.length < 7 && !enemy.cfg.air) {
     enemy.cracks.push({
@@ -837,15 +906,20 @@ function damageEnemyHull(enemy, rawDmg, opts = {}) {
       ang: (Math.random() - 0.5) * 2.1,
     });
   }
-  spawnDebris(hitX, hitY, 3, enemy.cfg.wood ? '#b87634' : '#7b8794', 25);
+  spawnDebris(hitX, hitY, isHeavy ? 5 : 3, enemy.cfg.wood ? '#b87634' : '#7b8794', 28);
 
   if (burnDps > 0) {
-    const woodBonus = enemy.cfg.wood ? 1.45 : 1.0;
+    const woodBonus = enemy.cfg.wood ? 1.55 : 0.85;
     enemy.burnDps = Math.max(enemy.burnDps, burnDps * woodBonus);
     enemy.burnTimer = Math.max(enemy.burnTimer, burnDur);
   }
 
-  if (enemy.hp <= 0 || (breachForce && enemy.hp < enemy.maxHp * 0.28 && !enemy.cfg.boss)) {
+  // Interrupt enemy telegraph when landing a solid blow!
+  if (dmg >= enemy.maxHp * 0.16 || isHeavy) {
+    interruptEnemyTelegraph(enemy, aiFx, isHeavy);
+  }
+
+  if (enemy.hp <= 0 || (breachForce && enemy.hp < enemy.maxHp * 0.24 && !enemy.cfg.boss)) {
     sinkEnemyShip(enemy, breachForce || dmg > enemy.maxHp * 0.55);
     return true;
   }
@@ -861,7 +935,6 @@ function sinkEnemyShip(enemy, splitSnap = false) {
   state.dayKills += 1;
   sound.playCoin();
 
-  // Fling any surviving crew into the sea
   for (let i = 0; i < enemy.crew.length; i++) {
     const c = enemy.crew[i];
     if (c.alive) {
@@ -878,190 +951,188 @@ function sinkEnemyShip(enemy, splitSnap = false) {
 
   spawnCoinBurst(enemy.x, enemy.y - (enemy.cfg.air ? 0 : enemy.cfg.height) - 16, enemy.bounty);
 
-  // Explosive Fireship chain detonation!
   if (enemy.cfg.explosive) {
-    spawnExplosion(enemy.x, enemy.y - 12, 165, true);
+    spawnExplosion(enemy.x, enemy.y - 12, 168, true);
     addPopup(enemy.x, enemy.y - 54, '火藥艙連鎖大爆炸！', '#ffab40', 16);
-    const blastDmg = Math.round(70 * Math.sqrt(getEnemyHpScale(state.day)));
+    const blastDmg = Math.round(72 * Math.sqrt(getEnemyHpScale(state.day)));
     for (let i = 0; i < state.enemies.length; i++) {
       const other = state.enemies[i];
       if (other.dead || other === enemy) continue;
-      const rad = 165 + other.cfg.width * 0.42;
+      const rad = 168 + other.cfg.width * 0.42;
       if (distSq(other.x, other.y, enemy.x, enemy.y) <= rad * rad) {
+        applyShipImpactImpulse(other, enemy.x, enemy.y, (other.x - enemy.x) * 3.5, -240, 2.2);
         if (other.cfg.air && other.balloonHp > 0) {
           other.balloonHp = 0;
           other.crashing = true;
           sound.playBalloonPop();
         }
-        damageEnemyHull(other, blastDmg, { ignoreArmor: true, burnDps: 18, burnDur: 3.8, breachForce: true });
+        damageEnemyHull(other, blastDmg, { ignoreArmor: true, dmgType: 'explosive', burnDps: 20, burnDur: 3.8, breachForce: true });
       }
     }
-    // Clear nearby enemy projectiles too!
     for (let j = state.enemyProjs.length - 1; j >= 0; j--) {
-      if (distSq(state.enemyProjs[j].x, state.enemyProjs[j].y, enemy.x, enemy.y) <= 155 * 155) {
+      if (distSq(state.enemyProjs[j].x, state.enemyProjs[j].y, enemy.x, enemy.y) <= 160 * 160) {
         state.enemyProjs.splice(j, 1);
       }
     }
   } else if (splitSnap && !enemy.cfg.air) {
-    addPopup(enemy.x, enemy.y - enemy.cfg.height - 40, '砸穿斷裂！', '#fff7d6', 15);
+    addPopup(enemy.x, enemy.y - enemy.cfg.height - 40, '龍骨砸斷沉沒！', '#fff7d6', 15);
     spawnDebris(enemy.x, enemy.y - 12, 10, enemy.cfg.wood ? '#b87634' : '#7b8794', 0);
   } else if (enemy.cfg.boss) {
-    addPopup(enemy.x, enemy.y - 105, '擊沉海盜旗艦！！', '#ffd54f', 19);
-    spawnExplosion(enemy.x, enemy.y - 24, 150, true);
+    addPopup(enemy.x, enemy.y - 105, '擊沉黑鬍子海盜旗艦！！', '#ffd54f', 19);
+    spawnExplosion(enemy.x, enemy.y - 24, 155, true);
   }
 
   if (state.sinking.length >= 12) state.sinking.shift();
   state.sinking.push({
-    x: enemy.x,
-    y: enemy.y,
-    cfg: enemy.cfg,
-    type: enemy.type,
-    split: splitSnap && !enemy.cfg.air,
-    splitGap: 0,
-    tilt: enemy.listAngle,
-    tiltDir: Math.random() < 0.5 ? -1 : 1,
-    vy: enemy.cfg.air ? 95 : 24,
-    alpha: 1,
-    life: 1.55,
+    x: enemy.x, y: enemy.y, cfg: enemy.cfg, type: enemy.type,
+    split: splitSnap && !enemy.cfg.air, splitGap: 0,
+    tilt: enemy.listAngle, tiltDir: enemy.listDir || 1,
+    vy: enemy.cfg.air ? 95 : 24, alpha: 1, life: 1.55,
   });
 
   if (!enemy.cfg.air) spawnWaterSplash(enemy.x, splitSnap ? 1.55 : 0.95);
   else spawnExplosion(enemy.x, enemy.y, 75, true);
 
-  // Trigger Clear Rush when battlefield is completely cleared!
   let anyAlive = false;
-  for (let i = 0; i < state.enemies.length; i++) {
-    if (!state.enemies[i].dead) { anyAlive = true; break; }
-  }
+  for (let i = 0; i < state.enemies.length; i++) if (!state.enemies[i].dead) { anyAlive = true; break; }
   if (state.hasSpawnedAny && !anyAlive) {
     state.rushTimer = state.rushMax;
     state.spawnTimer = Math.min(state.spawnTimer, 0.35);
-    addPopup(L.worldW * 0.5, 165, '海灣清場！下一波加速逼近', '#fff7d6', 17);
+    addPopup(L.worldW * 0.5, 168, '海灣清場！下一波加速逼近', '#fff7d6', 17);
   }
 }
 
-function handleProjectileEnemyHit(p, enemy) {
-  const speed = Math.hypot(p.vx, p.vy);
-  const verticalRatio = Math.abs(p.vy) / Math.max(1, speed);
+// Swept Continuous Collision check for player projectile (prevX,prevY)->(x,y) vs ONE enemy
+function resolveSweptProjectileEnemy(p, enemy) {
+  const x0 = p.prevX, y0 = p.prevY, x1 = p.x, y1 = p.y;
   const isExplosive = p.type === 'bomb' || p.type === 'fire' || p.type === 'frost';
 
-  // 1. AIRSHIP BALLOON PUNCTURE WEAK-SPOT!
+  // 1. AIRSHIP BALLOON PUNCTURE (Swept Ellipse CCD!)
   if (enemy.cfg.air && enemy.cfg.hasBalloon && enemy.balloonHp > 0) {
     const bx = enemy.x;
     const by = enemy.y + (enemy.cfg.balloonOy || -44);
-    const rx = (enemy.cfg.balloonRx || 44) + p.r;
-    const ry = (enemy.cfg.balloonRy || 26) + p.r;
-    const nx = (p.x - bx) / rx;
-    const ny = (p.y - by) / ry;
-    if (nx * nx + ny * ny <= 1.0) {
+    const hit = sweepSegmentEllipse(x0, y0, x1, y1, bx, by, enemy.cfg.balloonRx || 44, enemy.cfg.balloonRy || 26, p.r);
+    if (hit) {
+      p.x = hit.ix; p.y = hit.iy;
       p.hasHitAnything = true;
       registerComboHit();
-      if (isExplosive) {
-        detonatePlayerProj(p);
-        return 'remove';
-      }
-      const bMult = (p.type === 'chain' || p.type === 'spike' || p.type === 'fire') ? 1.85 : 1.45;
-      enemy.balloonHp -= Math.round(p.damage * bMult);
+      applyShipImpactImpulse(enemy, hit.ix, hit.iy, p.vx, p.vy, p.mass);
+      if (isExplosive) { detonatePlayerProj(p); return 'remove'; }
+
+      const kin = computeImpactKinematics(p.vx, p.vy, hit.nx, hit.ny, p.mass);
+      const calc = calculateKineticDamage({
+        baseDamage: p.damage, dmgType: p.dmgType, armorPen: p.armorPen,
+        targetMaterial: 'balloon', targetArmor: 0, keNorm: kin.keNorm, cosTheta: kin.cosTheta,
+      });
+      enemy.balloonHp -= calc.finalDmg;
       enemy.hitFlash = 0.14;
-      spawnParticles(p.x, p.y, 10, { color: '#d6b68a', speed: 150, life: 0.45 });
+      spawnParticles(hit.ix, hit.iy, 10, { color: '#d6b68a', speed: 150, life: 0.45 });
       if (enemy.balloonHp <= 0) {
         enemy.balloonHp = 0;
         enemy.crashing = true;
-        enemy.crashVy = 40;
         sound.playBalloonPop();
         addPopup(bx, by - 16, '氣球刺穿墜落！', '#ffe066', 16);
       } else {
         sound.playHit(false);
-        addPopup(bx, by - 12, '氣球受損！', '#fff3d6', 13);
+        addPopup(bx, by - 12, '氣球漏氣下沉！', '#fff3d6', 13);
       }
-      damageEnemyHull(enemy, p.damage * 0.65, { hitX: p.x, hitY: p.y });
+      damageEnemyHull(enemy, calc.finalDmg * 0.45, { isRawFinal: true, hitX: hit.ix, hitY: hit.iy });
       return p.pierceLeft <= 1 ? 'remove' : 'pierce';
     }
   }
 
-  // 2. DIRECT PIRATE CREW HEADSHOT / SNIPE!
+  // 2. CREW HEADSHOT / BODY SNIPE (Swept Circle CCD!)
   for (let i = 0; i < enemy.crew.length; i++) {
     const c = enemy.crew[i];
     if (!c.alive) continue;
     const cx = enemy.x + c.ox;
-    const cy = enemy.y + c.oy - 14;
-    const hitR = p.r + 17;
-    if (distSq(p.x, p.y, cx, cy) <= hitR * hitR) {
+    const headY = enemy.y + c.oy - 25;
+    const bodyY = enemy.y + c.oy - 11;
+    const headHit = sweepSegmentCircle(x0, y0, x1, y1, cx, headY, p.r + 9);
+    const bodyHit = headHit || sweepSegmentCircle(x0, y0, x1, y1, cx, bodyY, p.r + 12);
+    if (bodyHit) {
+      p.x = bodyHit.ix; p.y = bodyHit.iy;
       p.hasHitAnything = true;
-      if (isExplosive) {
-        detonatePlayerProj(p);
-        return 'remove';
-      }
-      killCrewMember(enemy, c, p.vx * 0.42, -225, '精準狙殺海盜！');
-      p.vx *= 0.78;
-      p.vy *= 0.78;
-      // Still allow stone to keep going into hull/deck!
+      if (isExplosive) { detonatePlayerProj(p); return 'remove'; }
+      killCrewMember(enemy, c, p.vx * 0.44, -225, !!headHit);
+      p.vx *= 0.8; p.vy *= 0.8;
       if (p.type !== 'spike' && p.type !== 'chain') break;
     }
   }
 
-  // 3. IRON-SHIELD CANOPY CHECK (Shield Galley & Ironclad!)
+  // 3. IRON-SHIELD CANOPY (Swept AABB CCD + Real Angle Ricochet!)
   if (enemy.cfg.hasShield && enemy.shieldHp > 0) {
-    const topShieldY = enemy.y - enemy.cfg.height - 42;
-    const botShieldY = enemy.y - enemy.cfg.height - 6;
-    const shieldMinX = enemy.x - enemy.cfg.width * 0.5;
-    const shieldMaxX = enemy.x + enemy.cfg.width * 0.26;
-    if (p.x + p.r >= shieldMinX && p.x - p.r <= shieldMaxX && p.y + p.r >= topShieldY && p.y - p.r <= botShieldY) {
+    const minX = enemy.x - enemy.cfg.width * 0.5;
+    const maxX = enemy.x + enemy.cfg.width * 0.26;
+    const minY = enemy.y - enemy.cfg.height - 42;
+    const maxY = enemy.y - enemy.cfg.height - 6;
+    const hit = sweepSegmentAABB(x0, y0, x1, y1, minX, minY, maxX, maxY, p.r);
+    if (hit) {
+      p.x = hit.ix; p.y = hit.iy;
       p.hasHitAnything = true;
       registerComboHit();
+      applyShipImpactImpulse(enemy, hit.ix, hit.iy, p.vx, p.vy, p.mass * 0.7);
       if (isExplosive) {
-        enemy.shieldHp -= Math.round(p.damage * 1.35);
+        enemy.shieldHp -= Math.round(p.damage * 1.4);
         detonatePlayerProj(p);
         if (enemy.shieldHp <= 0) {
           enemy.shieldHp = 0;
-          addPopup(enemy.x, topShieldY - 12, '鐵盾炸碎！', '#ffab40', 15);
-          spawnDebris(enemy.x, topShieldY + 12, 8, '#586573', 40);
+          addPopup(enemy.x, minY - 12, '鐵盾炸碎！', '#ffab40', 15);
+          spawnDebris(enemy.x, minY + 12, 8, '#586573', 40);
         }
         return 'remove';
       }
-      const canSmash = p.type === 'spike' || verticalRatio > 0.62;
-      const sDmg = Math.round(p.damage * (p.type === 'spike' ? 1.85 : canSmash ? 1.15 : 0.45));
-      enemy.shieldHp -= sDmg;
+
+      const kin = computeImpactKinematics(p.vx, p.vy, hit.nx, hit.ny, p.mass);
+      const calc = calculateKineticDamage({
+        baseDamage: p.damage, dmgType: p.dmgType, armorPen: p.armorPen,
+        targetMaterial: 'shield', targetArmor: enemy.armor, keNorm: kin.keNorm, cosTheta: kin.cosTheta,
+      });
+      enemy.shieldHp -= calc.finalDmg;
       enemy.hitFlash = 0.12;
       if (enemy.shieldHp <= 0) {
         enemy.shieldHp = 0;
         sound.playExplosion();
-        spawnDebris(p.x, p.y, 9, '#586573', 35);
-        addPopup(enemy.x, topShieldY - 12, '粉碎鐵盾！', '#ffd54f', 15);
-      } else if (!canSmash) {
-        // Shallow stone ricochets off iron canopy with sparks!
+        spawnDebris(hit.ix, hit.iy, 9, '#586573', 35);
+        addPopup(enemy.x, minY - 12, '粉碎鐵盾！', '#ffd54f', 15);
+      } else if (p.type !== 'spike' && (kin.cosTheta < 0.65 || p.dmgType === 'blunt')) {
+        // Real rigid-body ricochet off the iron shield canopy!
         sound.playArmorClang();
-        spawnParticles(p.x, p.y, 8, { color: '#ffe066', speed: 180, life: 0.35 });
-        addPopup(p.x, p.y - 16, '鐵盾偏折！', '#cfd8e0', 12);
-        return 'remove';
+        spawnParticles(hit.ix, hit.iy, 9, { color: '#ffe066', speed: 190, life: 0.35 });
+        addPopup(hit.ix, hit.iy - 16, '鐵盾物理彈開！', '#cfd8e0', 12);
+        reflectProjectile(p, hit.nx, hit.ny, 0.58, 0.15);
+        p.bounces = (p.bounces || 0) + 1;
+        p.hitIds.add(enemy.id);
+        return p.bounces > 2 ? 'remove' : 'continue';
       } else {
         sound.playArmorClang();
-        spawnParticles(p.x, p.y, 7, { color: '#ffd54f', speed: 150, life: 0.35 });
+        spawnParticles(hit.ix, hit.iy, 7, { color: '#ffd54f', speed: 150, life: 0.35 });
       }
       if (enemy.shieldHp > 0 && p.type !== 'spike') return 'remove';
     }
   }
 
-  // 4. SAIL TEARING CHECK (slows ship down!)
+  // 4. SAIL TEARING (Swept AABB CCD!)
   if (enemy.cfg.hasSail && enemy.sailHp > 0 && !enemy.cfg.air) {
     const sx = enemy.x - 10;
     const sy = enemy.y - enemy.cfg.height - 34;
-    if (Math.abs(p.x - sx) < 26 + p.r && Math.abs(p.y - sy) < 26 + p.r) {
+    const hit = sweepSegmentAABB(x0, y0, x1, y1, sx - 24, sy - 24, sx + 24, sy + 24, p.r);
+    if (hit) {
       p.hasHitAnything = true;
       registerComboHit();
-      if (isExplosive) {
-        enemy.sailHp = 0;
-        detonatePlayerProj(p);
-        return 'remove';
-      }
-      const sailMult = (p.type === 'chain' || p.type === 'fire') ? 2.2 : 1.25;
-      enemy.sailHp = Math.max(0, enemy.sailHp - Math.round(p.damage * sailMult));
-      spawnParticles(p.x, p.y, 7, { color: '#f2e1c4', speed: 130, life: 0.4 });
+      if (isExplosive) { enemy.sailHp = 0; detonatePlayerProj(p); return 'remove'; }
+      const kin = computeImpactKinematics(p.vx, p.vy, hit.nx, hit.ny, p.mass);
+      const calc = calculateKineticDamage({
+        baseDamage: p.damage, dmgType: p.dmgType, armorPen: 1,
+        targetMaterial: 'sail', targetArmor: 0, keNorm: kin.keNorm, cosTheta: 0.9,
+      });
+      enemy.sailHp = Math.max(0, enemy.sailHp - calc.finalDmg);
+      spawnParticles(hit.ix, hit.iy, 7, { color: '#f2e1c4', speed: 130, life: 0.4 });
       if (enemy.sailHp <= 0) {
         addPopup(sx, sy - 14, '船帆撕裂減速！', '#fff3d6', 14);
         sound.playHit(false);
       }
-      // Stone keeps flying through torn sail!
+      p.hitIds.add(`sail_${enemy.id}`);
       return 'continue';
     }
   }
@@ -1070,8 +1141,8 @@ function handleProjectileEnemyHit(p, enemy) {
   if (enemy.cfg.explosive) {
     const kx = enemy.x + (enemy.cfg.kegOx || -10);
     const ky = enemy.y + (enemy.cfg.kegOy || -24);
-    const kr = p.r + 18;
-    if (distSq(p.x, p.y, kx, ky) <= kr * kr) {
+    const hit = sweepSegmentCircle(x0, y0, x1, y1, kx, ky, p.r + 16);
+    if (hit) {
       p.hasHitAnything = true;
       registerComboHit();
       sinkEnemyShip(enemy, true);
@@ -1079,92 +1150,115 @@ function handleProjectileEnemyHit(p, enemy) {
     }
   }
 
-  // 6. DECK WEAPON STATION KNOCKOUT!
+  // 6. DECK WEAPON STATION KNOCKOUT (Swept Circle CCD!)
   for (let i = 0; i < enemy.weapons.length; i++) {
     const wObj = enemy.weapons[i];
     if (wObj.destroyed) continue;
     const wx = enemy.x + wObj.ox;
     const wy = enemy.y + wObj.oy - 8;
-    const wr = p.r + 15;
-    if (distSq(p.x, p.y, wx, wy) <= wr * wr) {
+    const hit = sweepSegmentCircle(x0, y0, x1, y1, wx, wy, p.r + 14);
+    if (hit) {
+      p.x = hit.ix; p.y = hit.iy;
       p.hasHitAnything = true;
       registerComboHit();
+      applyShipImpactImpulse(enemy, hit.ix, hit.iy, p.vx, p.vy, p.mass * 0.8);
       if (isExplosive) {
         damageEnemyWeapon(enemy, wObj, p.damage * 1.25);
         detonatePlayerProj(p);
         return 'remove';
       }
-      damageEnemyWeapon(enemy, wObj, p.damage * (p.type === 'spike' ? 1.5 : 1.0));
-      damageEnemyHull(enemy, p.damage * 0.55, { hitX: wx, hitY: wy });
+      const kin = computeImpactKinematics(p.vx, p.vy, hit.nx, hit.ny, p.mass);
+      const calc = calculateKineticDamage({
+        baseDamage: p.damage, dmgType: p.dmgType, armorPen: p.armorPen,
+        targetMaterial: 'iron', targetArmor: enemy.armor * 0.5, keNorm: kin.keNorm, cosTheta: kin.cosTheta,
+      });
+      damageEnemyWeapon(enemy, wObj, calc.finalDmg);
+      damageEnemyHull(enemy, calc.finalDmg * 0.5, { isRawFinal: true, hitX: hit.ix, hitY: hit.iy });
       return p.pierceLeft <= 1 ? 'remove' : 'pierce';
     }
   }
 
-  // 7. MAIN HULL / GONDOLA COLLISION
+  // 7. MAIN HULL / GONDOLA COLLISION (Swept AABB CCD + Rigid-Body Impulse + Angle Physics!)
   const halfW = enemy.cfg.width * 0.5;
-  const topY = enemy.cfg.air ? (enemy.y - 6) : (enemy.y - enemy.cfg.height - 14);
-  const botY = enemy.cfg.air ? (enemy.y + 28) : (enemy.y + 8);
-  if (p.x + p.r < enemy.x - halfW || p.x - p.r > enemy.x + halfW || p.y + p.r < topY || p.y - p.r > botY) {
-    return 'miss';
-  }
+  const minY = enemy.cfg.air ? (enemy.y - 6) : (enemy.y - enemy.cfg.height - 14);
+  const maxY = enemy.cfg.air ? (enemy.y + 28) : (enemy.y + 8);
+  const hit = sweepSegmentAABB(x0, y0, x1, y1, enemy.x - halfW, minY, enemy.x + halfW, maxY, p.r);
+  if (!hit) return 'miss';
 
+  p.x = hit.ix; p.y = hit.iy;
   p.hitIds.add(enemy.id);
   p.hasHitAnything = true;
   registerComboHit();
+
+  // Transfer real linear & rotational impulse into floating ship / airship!
+  applyShipImpactImpulse(enemy, hit.ix, hit.iy, p.vx, p.vy, p.mass);
 
   if (isExplosive) {
     detonatePlayerProj(p);
     return 'remove';
   }
 
-  // Dynamic Stone Physics: Heavy Vertical Breach vs Shatter vs Roll-on-Deck!
-  const strongBreach = p.type === 'spike' || (verticalRatio > 0.62 && speed > 480) || p.damage >= enemy.hp;
+  const kin = computeImpactKinematics(p.vx, p.vy, hit.nx, hit.ny, p.mass);
+  const strongBreach = p.type === 'spike' || (kin.cosTheta > 0.72 && kin.keNorm > 1.15) || p.damage >= enemy.hp;
   sound.playHit(strongBreach);
-  const sunk = damageEnemyHull(enemy, strongBreach ? p.damage * 1.15 : p.damage, {
-    ignoreArmor: p.type === 'spike',
-    hitX: p.x,
-    hitY: p.y,
+
+  const sunk = damageEnemyHull(enemy, p.damage, {
+    dmgType: p.dmgType,
+    armorPen: p.armorPen,
+    hitX: hit.ix,
+    hitY: hit.iy,
     breachForce: strongBreach,
+    keNorm: kin.keNorm,
+    cosTheta: kin.cosTheta,
   });
   if (sunk) return 'remove';
 
+  // Kinetic Stone Outcome: High-Energy Shatter vs Deck Roll vs Glancing Bounce!
   if ((p.type === 'stone' || p.type === 'triple') && !p.isShard && !enemy.cfg.air) {
-    if (speed > 550 && Math.random() < 0.48) {
-      addPopup(p.x, p.y - 16, '石塊碎裂！', '#ffffff', 13);
-      spawnParticles(p.x, p.y, 9, { color: '#cfd8e0', speed: 175, life: 0.42 });
-      const shardCount = 3;
-      for (let s = 0; s < shardCount; s++) {
+    if (kin.keNorm > 1.25 && kin.cosTheta > 0.65) {
+      addPopup(hit.ix, hit.iy - 18, '高動能碎石！', '#ffffff', 13);
+      spawnParticles(hit.ix, hit.iy, 10, { color: '#cfd8e0', speed: 185, life: 0.42 });
+      for (let s = 0; s < 3; s++) {
         state.playerProjs.push({
           type: 'stone', isShard: true,
-          x: p.x, y: p.y - 6,
-          vx: (Math.random() - 0.35) * 330,
-          vy: -155 - Math.random() * 175,
-          r: 5, damage: Math.round(p.damage * 0.44),
-          aoe: 0, pierceLeft: 1, hitIds: new Set([enemy.id]),
+          x: hit.ix, y: hit.iy - 6, prevX: hit.ix, prevY: hit.iy - 6,
+          vx: (Math.random() - 0.35) * 330, vy: -155 - Math.random() * 175,
+          r: 5, mass: 0.35, drag: 0.0003, restitution: 0.35,
+          dmgType: 'blunt', armorPen: 0.1, canSkip: false,
+          damage: Math.round(p.damage * 0.44), aoe: 0, pierceLeft: 1,
+          hitIds: new Set([enemy.id]),
           burnDps: 0, burnDur: 0, freezeDur: 0, splitDone: true,
-          rot: Math.random() * 6, trail: [], hasHitAnything: true,
+          rot: Math.random() * 6, omega: 10, trail: [], hasHitAnything: true,
         });
       }
       for (let cIdx = 0; cIdx < enemy.crew.length; cIdx++) {
         const c = enemy.crew[cIdx];
-        if (c.alive && Math.abs((enemy.x + c.ox) - p.x) < 38) {
-          killCrewMember(enemy, c, (Math.random() - 0.5) * 190, -180, '碎石飛濺！');
+        if (c.alive && Math.abs((enemy.x + c.ox) - hit.ix) < 38) {
+          killCrewMember(enemy, c, (Math.random() - 0.5) * 195, -180, false);
         }
       }
       return 'remove';
     }
 
-    // Roll across ship deck crushing crew!
-    state.rollingStones.push({
-      shipId: enemy.id,
-      ox: clamp(p.x - enemy.x, -enemy.cfg.width * 0.42, enemy.cfg.width * 0.42),
-      vx: clamp(p.vx * 0.36, -180, 210) || 110,
-      r: p.r * 0.9,
-      rot: p.rot,
-      damage: Math.round(p.damage * 0.5),
-      life: 2.1,
-    });
-    return 'remove';
+    // Shallow angle landing on top deck -> Roll across deck crushing crew!
+    if (hit.ny < -0.5) {
+      state.rollingStones.push({
+        shipId: enemy.id,
+        ox: clamp(hit.ix - enemy.x, -enemy.cfg.width * 0.42, enemy.cfg.width * 0.42),
+        vx: clamp(p.vx * 0.4, -190, 220) || 115,
+        r: p.r * 0.9, rot: p.rot,
+        damage: Math.round(p.damage * 0.5), life: 2.1,
+      });
+      return 'remove';
+    }
+
+    // Side glancing blow -> Real rigid-body bounce!
+    if ((p.bounces || 0) < 1 && kin.cosTheta < 0.55) {
+      reflectProjectile(p, hit.nx, hit.ny, p.restitution || 0.45, 0.2);
+      p.bounces = (p.bounces || 0) + 1;
+      p.damage = Math.round(p.damage * 0.72);
+      return 'continue';
+    }
   }
 
   return p.pierceLeft <= 1 ? 'remove' : 'pierce';
@@ -1185,13 +1279,18 @@ function detonatePlayerProj(p) {
     const d2 = distSq(e.x, cy, p.x, p.y);
     if (d2 <= maxR * maxR) {
       const dist = Math.sqrt(d2);
-      const falloff = 1 - (dist / (maxR + 10)) * 0.35;
+      const falloff = 1 - (dist / (maxR + 10)) * 0.36;
+      // Blast radial impulse knocks & rocks nearby ships!
+      const dx = e.x - p.x || 1;
+      applyShipImpactImpulse(e, p.x, p.y, Math.sign(dx) * 280 * falloff, -180 * falloff, p.mass * 1.4);
+
       if (isFrost && p.freezeDur) {
         e.freezeTimer = Math.max(e.freezeTimer, p.freezeDur);
-        addPopup(e.x, cy - 34, '冰封凍結！', '#7ce5ff', 14);
+        interruptEnemyTelegraph(e, aiFx, true);
+        addPopup(e.x, cy - 34, '冰封打斷！', '#7ce5ff', 14);
       }
       if (e.cfg.air && e.balloonHp > 0 && (isFire || p.type === 'bomb')) {
-        e.balloonHp -= Math.round(p.damage * falloff * (isFire ? 1.4 : 0.9));
+        e.balloonHp -= Math.round(p.damage * falloff * (isFire ? 1.5 : 0.95));
         if (e.balloonHp <= 0) {
           e.balloonHp = 0;
           e.crashing = true;
@@ -1200,7 +1299,8 @@ function detonatePlayerProj(p) {
         }
       }
       damageEnemyHull(e, p.damage * falloff, {
-        ignoreArmor: p.type === 'bomb',
+        dmgType: p.dmgType || 'explosive',
+        armorPen: p.armorPen || 0.65,
         burnDps: p.burnDps,
         burnDur: p.burnDur,
         breachForce: p.type === 'bomb',
@@ -1209,145 +1309,34 @@ function detonatePlayerProj(p) {
   }
 }
 
-// ============================================================
-// TOWER DAMAGE & COLLAPSE
-// ============================================================
-function damageTower(rawDmg, hitY = L.towerTopY + 70) {
-  if (state.collapsing || state.gameOver) return;
-  if (state.shieldTimer > 0) {
-    spawnParticles(L.towerX + L.towerW * 0.5 + 16, hitY, 10, { color: '#7ce5ff', speed: 145, gravity: 0, size: 3.4, life: 0.4 });
-    addPopup(L.towerX + 40, hitY - 12, '聖光護盾彈開', '#7ce5ff', 13);
-    return;
-  }
+// Bridge objects passed into damage.js & enemy_ai.js
+const castleFx = {
+  spawnParticles,
+  spawnDebris,
+  addPopup,
+  playTowerHit: () => sound.playTowerHit(),
+  playClang: () => sound.playArmorClang(),
+  triggerCollapse: (mode, reason) => startTowerCollapse(mode, reason),
+};
 
-  const platingMult = getForgePlatingMult(state.forge.plating);
-  const armorMit = Math.min(rawDmg * 0.58, state.towerArmor * 0.42);
-  const dmg = Math.max(2, Math.round((rawDmg - armorMit) * platingMult));
-
-  state.towerHp = Math.max(0, state.towerHp - dmg);
-  state.towerFlash = 0.2;
-  state.shake = Math.min(15, state.shake + clamp(dmg * 0.3, 3, 10));
-  sound.playTowerHit();
-
-  const tier = TOWER_TIERS[state.towerTier];
-  const towerH = L.towerBaseY - L.towerTopY;
-  const yRel = clamp((hitY - L.towerTopY) / towerH, 0.08, 0.9);
-  const impactScale = clamp(dmg / (state.towerMaxHp * 0.14), 0.45, 1.45);
-
-  if (state.towerDents.length < 16) {
-    state.towerDents.push({
-      yRel,
-      depth: clamp(6 + impactScale * 11, 5, 22),
-      radius: clamp(10 + impactScale * 11, 9, 25),
-    });
-    // Keep pre-sorted so renderer never allocates/sorts per frame!
-    state.towerDents.sort((a, b) => a.yRel - b.yRel);
-  }
-  if (state.towerCracks.length < 20) {
-    state.towerCracks.push({
-      xRel: 0.45 + Math.random() * 0.44,
-      yRel,
-      len: 15 + impactScale * 20,
-      ang: Math.PI + (Math.random() - 0.5) * 1.35,
-    });
-  }
-
-  spawnDebris(L.towerX + L.towerW * 0.46, hitY, Math.round(3 + impactScale * 3.5), tier.debris, 88);
-  spawnParticles(L.towerX + L.towerW * 0.46, hitY, 9, { color: '#fff3d6', speed: 140, gravity: 350, size: 3.2, life: 0.48 });
-
-  if (state.towerHp <= 0) startTowerCollapse();
-}
-
-function startTowerCollapse() {
-  clearProgress();
-  state.collapsing = true;
-  state.collapseTimer = 1.65;
-  state.shake = 18;
-  cancelSkillTargeting();
-  sound.playExplosion();
-
-  const tier = TOWER_TIERS[state.towerTier];
-  const towerH = L.towerBaseY - L.towerTopY;
-  const rows = 5;
-  const segH = towerH / rows;
-  state.collapseBlocks = [];
-
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < 2; c++) {
-      state.collapseBlocks.push({
-        x: L.towerX - L.towerW * 0.25 + c * (L.towerW * 0.5),
-        y: L.towerTopY + r * segH + segH * 0.5,
-        w: L.towerW * 0.48,
-        h: segH * 0.92,
-        vx: (c === 0 ? -1 : 1) * (42 + Math.random() * 88) + (rows - r) * 18,
-        vy: -45 - Math.random() * 110,
-        rot: 0,
-        vrot: (Math.random() - 0.35) * 4.5,
-        color: tier.primary,
-      });
+const aiFx = {
+  spawnParticles,
+  spawnWaterSplash,
+  addPopup,
+  playBalloonPop: () => sound.playBalloonPop(),
+  damageEnemyHull,
+  sinkEnemyShip,
+  hitCastle: (opts) => applyEnemyHitToCastle(state, L, opts, castleFx),
+  deployCarrierRaiders: (carrier) => {
+    const caps = getEnemyCaps(state.day, L.isPortrait);
+    const room = Math.max(0, caps.totalMax - getActiveDomainCounts().total);
+    const deployN = Math.min(3, room);
+    if (deployN > 0) {
+      addPopup(carrier.x, carrier.y - 68, `母艦釋放 ${deployN} 艘突擊艇！`, '#ffe066', 15);
+      for (let d = 0; d < deployN; d++) spawnEnemy('miniRaider', carrier.x - 24 + d * 26);
     }
-  }
-  spawnRagdoll(L.catapultX - 28, L.towerTopY - 24, -75, -240, '#29b6f6');
-  spawnParticles(L.towerX, L.towerTopY + towerH * 0.5, 30, { color: '#ffe6b0', speed: 210, gravity: 280, size: 4.5, life: 0.95 });
-}
-
-function openGameOverModal() {
-  state.gameOver = true;
-  dom.finalTime.textContent = formatTime(state.elapsed);
-  dom.finalIntensity.textContent = `Day ${state.day}`;
-  dom.finalKills.textContent = state.kills;
-  dom.finalCombo.textContent = state.maxCombo;
-  dom.playerNameInput.value = localStorage.getItem('throw_player_name') || '';
-  dom.submitScoreBtn.disabled = false;
-  dom.submitStatus.classList.add('hidden');
-  dom.gameOverModal.classList.remove('hidden');
-}
-
-// ============================================================
-// ENEMY ATTACK FIRING (INDIVIDUAL CREW & WEAPON STATIONS)
-// ============================================================
-function fireFromEnemyPoint(e, sx, sy, projType, dmg) {
-  const tx = L.towerX + (Math.random() - 0.5) * 32;
-  const ty = L.towerTopY + 34 + Math.random() * (L.towerBaseY - L.towerTopY - 58);
-
-  if (projType === 'airbomb') {
-    const t = 1.2;
-    state.enemyProjs.push({
-      type: 'airbomb', x: sx, y: sy,
-      vx: (tx - sx) / t, vy: 35, gravity: 460, r: 9.5, damage: dmg,
-    });
-    return;
-  }
-
-  if (projType === 'arrow') {
-    const g = 340;
-    const t = clamp(Math.abs(sx - tx) / (L.isPortrait ? 310 : 410), 0.72, 1.55);
-    state.enemyProjs.push({
-      type: 'arrow', x: sx, y: sy,
-      vx: (tx - sx) / t,
-      vy: (ty - sy - 0.5 * g * t * t) / t,
-      gravity: g, r: 5, damage: Math.round(dmg * 0.78),
-    });
-    return;
-  }
-
-  // Cannonball / Enemy Boulder / Firebomb Mortar
-  spawnParticles(sx, sy, 6, {
-    color: projType === 'firebomb' ? '#ff9800' : '#f2ede4',
-    speed: 115, gravity: -35, size: 3.6, life: 0.4, spread: 0.85, angle: Math.PI,
-  });
-  const g = projType === 'firebomb' ? 660 : 520;
-  const spdDiv = projType === 'boulder' ? 305 : projType === 'firebomb' ? 285 : (L.isPortrait ? 290 : 370);
-  const t = clamp(Math.abs(sx - tx) / spdDiv, 0.85, 1.9);
-  state.enemyProjs.push({
-    type: projType, x: sx, y: sy,
-    vx: (tx - sx) / t,
-    vy: (ty - sy - 0.5 * g * t * t) / t,
-    gravity: g,
-    r: projType === 'boulder' ? 9.5 : 8,
-    damage: dmg,
-  });
-}
+  },
+};
 
 // ============================================================
 // PLAYER LAUNCHING & SKILLS
@@ -1368,13 +1357,22 @@ function fireProjectile(vx, vy) {
   }
 
   const dmg = getProjectileDamage(def, ps.level);
+  const sx = L.catapultX + 12;
+  const sy = L.catapultY - 12;
   const spawnOne = (ovx, ovy) => {
     state.playerProjs.push({
       type: id,
-      x: L.catapultX + 12,
-      y: L.catapultY - 12,
+      x: sx, y: sy, prevX: sx, prevY: sy,
       vx: ovx, vy: ovy,
       r: def.radius,
+      mass: def.mass || 1.0,
+      drag: def.drag || 0.00018,
+      restitution: def.restitution || 0.4,
+      dmgType: def.dmgType || 'blunt',
+      armorPen: def.armorPen || 0.1,
+      canSkip: !!def.canSkip,
+      skipCount: 0,
+      bounces: 0,
       damage: dmg,
       aoe: def.aoe || 0,
       pierceLeft: def.pierce || 1,
@@ -1384,6 +1382,7 @@ function fireProjectile(vx, vy) {
       freezeDur: def.freezeDur || 0,
       splitDone: false,
       rot: 0,
+      omega: 7.5,
       trail: [],
       hasHitAnything: false,
       isShard: false,
@@ -1400,7 +1399,7 @@ function fireProjectile(vx, vy) {
   } else {
     for (let k = 0; k < totalVolley; k++) {
       const frac = k / (totalVolley - 1) - 0.5;
-      spawnOne(baseVx * (1 + frac * 0.12), baseVy * (1 + frac * 0.09) + frac * 72);
+      spawnOne(baseVx * (1 + frac * 0.12), baseVy * (1 + frac * 0.09) + frac * 70);
     }
   }
   return true;
@@ -1410,11 +1409,19 @@ function solveQuickBallistic(tx, ty) {
   const sx = L.catapultX + 12;
   const sy = L.catapultY - 12;
   const dx = Math.max(60, tx - sx);
-  const dy = ty - sy;
-  const t = clamp(dx / (L.isPortrait ? 470 : 620), 0.48, 1.48);
-  const vx = (dx - 0.5 * getEffectiveWind() * t * t) / t;
-  const vy = (dy - 0.5 * getEffectiveGravity() * t * t) / t;
-  return { vx: clamp(vx, 140, 1120), vy: clamp(vy, -980, -105) };
+  const def = PROJECTILE_DEFS.find((d) => d.id === state.selectedProj) || PROJECTILE_DEFS[0];
+  const ln = getActiveLauncher();
+  const flightT = clamp(dx / (L.isPortrait ? 470 : 610), 0.46, 1.48);
+  const vel = solveBallisticVelocity(
+    sx, sy, tx, ty, flightT,
+    def.mass || 1.0, def.drag || 0.00018,
+    getEffectiveWind(), getEffectiveGravity()
+  );
+  // Divide by launcher speedMult because fireProjectile multiplies by it!
+  return {
+    vx: clamp(vel.vx / ln.speedMult, 120, 1120),
+    vy: clamp(vel.vy / ln.speedMult, -980, -90),
+  };
 }
 
 function cancelSkillTargeting() {
@@ -1438,18 +1445,15 @@ function castSkill(id, wx) {
   const skScale = getSkillDamageScale();
 
   if (id === 'repair') {
-    const heal = Math.round(state.towerMaxHp * 0.36);
-    state.towerHp = Math.min(state.towerMaxHp, state.towerHp + heal);
-    state.towerDents.splice(0, Math.ceil(state.towerDents.length * 0.6));
-    state.towerCracks.splice(0, Math.ceil(state.towerCracks.length * 0.6));
+    repairCastleStructure(state, Math.round(state.towerMaxHp * 0.38), true);
     spawnParticles(L.towerX, L.towerTopY + 80, 22, { color: '#76e05c', speed: 135, gravity: -80, size: 4.2, life: 0.85 });
-    addPopup(L.towerX, L.towerTopY - 26, '高塔修繕完成！', '#8ef56e', 16);
+    addPopup(L.towerX, L.towerTopY - 26, '三段城牆修繕與滅火！', '#8ef56e', 16);
   } else if (id === 'shield') {
     state.shieldTimer = 5.5;
     spawnParticles(L.towerX, L.towerTopY + 80, 20, { color: '#7ce5ff', speed: 165, gravity: 0, size: 3.8, life: 0.65 });
     addPopup(L.towerX, L.towerTopY - 26, '聖光護盾 5.5s', '#7ce5ff', 16);
   } else if (id === 'arrows') {
-    const dmg = Math.round(24 * skScale);
+    const dmg = Math.round(25 * skScale);
     const span = L.isPortrait ? 210 : 280;
     for (let i = 0; i < 26; i++) {
       state.rainArrows.push({
@@ -1457,46 +1461,42 @@ function castSkill(id, wx) {
         y: -40 - Math.random() * 320,
         vx: -38 + state.windX * 0.25 + Math.random() * 20,
         vy: 760 + Math.random() * 200,
-        damage: dmg,
-        type: 'arrow',
+        damage: dmg, type: 'arrow',
       });
     }
     addPopup(tx, 145, '萬箭齊發！', '#ffe066', 17);
   } else if (id === 'meteor') {
-    const dmg = Math.round(74 * skScale);
+    const dmg = Math.round(76 * skScale);
     for (let i = 0; i < 7; i++) {
       state.rainArrows.push({
         x: clamp(tx + (i - 3) * 38, L.towerX + 80, L.worldW - 25) - 75,
         y: -70 - i * 82 - Math.random() * 40,
         vx: 115 + state.windX * 0.22,
         vy: 640 + Math.random() * 95,
-        damage: dmg,
-        type: 'meteor',
+        damage: dmg, type: 'meteor',
       });
     }
     addPopup(tx, 140, '烈焰隕石雨！', '#ff9f1c', 17);
   } else if (id === 'mine') {
     state.mines.push({
       x: tx, phase: Math.random() * Math.PI * 2, radius: 18,
-      damage: Math.round(135 * skScale), aoe: 138, armed: 0.35,
+      damage: Math.round(138 * skScale), aoe: 140, armed: 0.35,
     });
     spawnWaterSplash(tx, 0.85);
     addPopup(tx, L.seaY - 36, '漂浮水雷就位', '#fff7d6', 14);
   } else if (id === 'wave') {
     state.waves.push({
       x: L.towerX + L.towerW * 0.5, vx: 470, width: 70, height: 115,
-      damage: Math.round(68 * skScale), hitIds: new Set(),
+      damage: Math.round(70 * skScale), hitIds: new Set(),
     });
     state.shake = Math.min(16, state.shake + 9);
     spawnWaterSplash(L.towerX + 75, 1.75);
     addPopup(L.towerX + 135, L.seaY - 92, '海嘯巨浪衝擊！', '#7ce5ff', 17);
   } else if (id === 'lightning') {
     const isStorm = WEATHER_STATES[state.weatherIdx].id === 'storm';
-    const dmg = Math.round(168 * skScale * (isStorm ? 1.5 : 1.0));
+    const dmg = Math.round(170 * skScale * (isStorm ? 1.5 : 1.0));
     const pts = [{ x: tx, y: 0 }];
-    for (let y = 55; y <= L.seaY; y += 55) {
-      pts.push({ x: tx + (Math.random() - 0.5) * 34, y });
-    }
+    for (let y = 55; y <= L.seaY; y += 55) pts.push({ x: tx + (Math.random() - 0.5) * 34, y });
     state.lightningBolts.push({ x: tx, pts, life: 0.42, maxLife: 0.42 });
     state.lightningFlash = 0.32;
     state.shake = Math.min(16, state.shake + 11);
@@ -1507,7 +1507,8 @@ function castSkill(id, wx) {
       if (Math.abs(e.x - tx) <= 122 + e.cfg.width * 0.45) {
         if (e.shieldHp > 0) e.shieldHp = 0;
         if (e.balloonHp > 0) { e.balloonHp = 0; e.crashing = true; }
-        damageEnemyHull(e, dmg, { ignoreArmor: true, breachForce: true, hitX: e.x, hitY: e.y - 16 });
+        interruptEnemyTelegraph(e, aiFx, true);
+        damageEnemyHull(e, dmg, { ignoreArmor: true, dmgType: 'explosive', breachForce: true, hitX: e.x, hitY: e.y - 16 });
       }
     }
     spawnWaterSplash(tx, 1.45);
@@ -1515,6 +1516,194 @@ function castSkill(id, wx) {
   } else if (id === 'slowmo') {
     state.slowmoTimer = 6.0;
     addPopup(L.worldW * 0.5, 165, '時光緩速 · 6 秒', '#7ce5ff', 17);
+  }
+}
+
+// ============================================================
+// 120Hz SUB-STEPPED PROJECTILE PHYSICS & CCD COLLISION LOOP
+// ============================================================
+function stepProjectilesPhysics(dt, enemyDt) {
+  const effWind = getEffectiveWind();
+  const effGrav = getEffectiveGravity();
+
+  // Compute substeps so no projectile ever travels far enough to tunnel!
+  const subCount = Math.max(1, Math.min(6, Math.ceil(dt / FIXED_DT)));
+  const subDt = dt / subCount;
+  const subEnemyDt = enemyDt / subCount;
+
+  const towerLeft = L.towerX - L.towerW * 0.5;
+  const towerRight = L.towerX + L.towerW * 0.5;
+  const towerTop = L.towerTopY - 10;
+  const towerBot = L.towerBaseY;
+  const shieldR = L.isPortrait ? 128 : 156;
+  const shieldCx = L.towerX + 4;
+  const shieldCy = L.towerTopY + 100;
+
+  for (let sub = 0; sub < subCount; sub++) {
+    // 1. Player Projectiles (Drag Ballistics + CCD + Water Skipping!)
+    for (let i = state.playerProjs.length - 1; i >= 0; i--) {
+      const p = state.playerProjs[i];
+      p.prevX = p.x;
+      p.prevY = p.y;
+      stepBallistic(p, effWind, effGrav, subDt);
+
+      // Cluster Bomb split on descent
+      if (p.type === 'cluster' && !p.splitDone && p.vy > 40) {
+        p.splitDone = true;
+        sound.playThrow('triple');
+        spawnParticles(p.x, p.y, 10, { color: '#ffd54f', speed: 150, life: 0.4 });
+        for (let k = -2; k <= 2; k++) {
+          state.playerProjs.push({
+            type: 'bomb', isShard: true,
+            x: p.x, y: p.y, prevX: p.x, prevY: p.y,
+            vx: p.vx * (0.85 + k * 0.14), vy: p.vy + Math.abs(k) * 28 - 40,
+            r: 8.5, mass: 0.85, drag: 0.00024, restitution: 0.15,
+            dmgType: 'explosive', armorPen: 0.65, canSkip: false,
+            damage: Math.round(p.damage * 0.8), aoe: p.aoe,
+            pierceLeft: 1, hitIds: new Set(),
+            burnDps: 0, burnDur: 0, freezeDur: 0, splitDone: true,
+            rot: 0, omega: 9, trail: [], hasHitAnything: true,
+          });
+        }
+        state.playerProjs.splice(i, 1);
+        continue;
+      }
+
+      // CCD Mid-Air Interception against Enemy Projectiles!
+      let removed = false;
+      for (let j = state.enemyProjs.length - 1; j >= 0; j--) {
+        const ep = state.enemyProjs[j];
+        if (ep.reflected) continue;
+        const hit = sweepSegmentCircle(p.prevX, p.prevY, p.x, p.y, ep.x, ep.y, p.r + ep.r + 7);
+        if (hit) {
+          state.enemyProjs.splice(j, 1);
+          p.hasHitAnything = true;
+          registerComboHit();
+          spawnParticles(hit.ix, hit.iy, 10, { color: '#fff3d6', speed: 145, life: 0.42 });
+          addPopup(hit.ix, hit.iy - 14, '空中攔截！', '#ffe066', 13);
+          sound.playHit(false);
+          if (p.type === 'bomb' || p.type === 'fire' || p.type === 'frost') {
+            p.x = hit.ix; p.y = hit.iy;
+            detonatePlayerProj(p);
+            state.playerProjs.splice(i, 1);
+            removed = true;
+            break;
+          }
+        }
+      }
+      if (removed) continue;
+
+      // CCD Floating Supply Crates
+      for (let cIdx = state.crates.length - 1; cIdx >= 0; cIdx--) {
+        const cr = state.crates[cIdx];
+        if (sweepSegmentCircle(p.prevX, p.prevY, p.x, p.y, cr.x, cr.y, p.r + 20)) {
+          state.crates.splice(cIdx, 1);
+          p.hasHitAnything = true;
+          registerComboHit();
+          sound.playBuy();
+          spawnParticles(cr.x, cr.y, 16, { color: '#ffe066', speed: 180, life: 0.6 });
+          if (cr.kind === 'gold') {
+            spawnCoinBurst(cr.x, cr.y - 10, Math.round(52 * getBountyScale(state.day)));
+            addPopup(cr.x, cr.y - 36, '海上寶箱！', '#ffe066', 16);
+          } else if (cr.kind === 'repair') {
+            repairCastleStructure(state, Math.round(state.towerMaxHp * 0.28), true);
+            addPopup(cr.x, cr.y - 36, '補給：城堡修繕！', '#8ef56e', 16);
+          } else {
+            state.overdriveTimer = 7.0;
+            addPopup(cr.x, cr.y - 36, '補給：極速裝填 ×2！', '#7ce5ff', 16);
+          }
+          break;
+        }
+      }
+
+      // CCD Enemy Multi-Part Hitboxes!
+      for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
+        const e = state.enemies[eIdx];
+        if (e.dead || p.hitIds.has(e.id)) continue;
+        const res = resolveSweptProjectileEnemy(p, e);
+        if (res === 'remove') {
+          state.playerProjs.splice(i, 1);
+          removed = true;
+          break;
+        } else if (res === 'pierce') {
+          p.pierceLeft -= 1;
+          if (p.pierceLeft <= 0) {
+            state.playerProjs.splice(i, 1);
+            removed = true;
+            break;
+          }
+        }
+      }
+      if (removed) continue;
+
+      // Water Surface: Real Shallow-Angle Water Skipping ("打水漂!") or Splash!
+      const waterY = getWaveY(p.x);
+      if (p.y >= waterY) {
+        if (p.type === 'bomb' || p.type === 'fire' || p.type === 'frost') {
+          p.y = waterY;
+          detonatePlayerProj(p);
+          state.playerProjs.splice(i, 1);
+        } else if (tryWaterSkip(p, waterY)) {
+          spawnWaterSplash(p.x, 0.6);
+          if (p.skipCount === 1) addPopup(p.x, waterY - 22, '打水漂！', '#7ce5ff', 13);
+        } else {
+          spawnWaterSplash(p.x, p.isShard ? 0.45 : 0.78);
+          if (!p.hasHitAnything && !p.isShard) resetCombo();
+          state.playerProjs.splice(i, 1);
+        }
+      } else if (p.x > L.worldW + 150 || p.x < -150 || p.y > L.worldH + 150) {
+        state.playerProjs.splice(i, 1);
+      }
+    }
+
+    // 2. Enemy Projectiles (Drag Ballistics + Shield Bounce + CCD vs 3-Section Castle!)
+    for (let i = state.enemyProjs.length - 1; i >= 0; i--) {
+      const ep = state.enemyProjs[i];
+      ep.prevX = ep.x;
+      ep.prevY = ep.y;
+      stepBallistic(ep, state.windX * 0.45, ep.gravity, subEnemyDt);
+
+      // Physical Shield Dome Deflection (shots literally bounce off the dome!)
+      if (!ep.reflected && state.shieldTimer > 0) {
+        const shHit = sweepSegmentCircle(ep.prevX, ep.prevY, ep.x, ep.y, shieldCx, shieldCy, shieldR + ep.r);
+        if (shHit && ep.vx < 0) {
+          ep.x = shHit.ix; ep.y = shHit.iy;
+          reflectProjectile(ep, shHit.nx, shHit.ny, 0.78, 0.05);
+          ep.reflected = true;
+          spawnParticles(shHit.ix, shHit.iy, 9, { color: '#7ce5ff', speed: 165, gravity: 0, size: 3.4, life: 0.4 });
+          addPopup(shHit.ix + 16, shHit.iy - 12, '聖光彈反！', '#7ce5ff', 13);
+          sound.playArmorClang();
+          continue;
+        }
+      }
+
+      // CCD vs Castle Wall (exact hitY picks Base / Mid / Parapet!)
+      if (!ep.reflected) {
+        const cHit = sweepSegmentAABB(ep.prevX, ep.prevY, ep.x, ep.y, towerLeft, towerTop, towerRight, towerBot, ep.r);
+        if (cHit) {
+          applyEnemyHitToCastle(state, L, {
+            rawDmg: ep.damage,
+            hitY: cHit.iy,
+            projType: ep.type,
+            impactSpeed: Math.hypot(ep.vx, ep.vy),
+          }, castleFx);
+          state.enemyProjs.splice(i, 1);
+          continue;
+        }
+      }
+
+      if (ep.y >= getWaveY(ep.x) || ep.x < -80 || ep.x > L.worldW + 140) {
+        if (ep.y >= L.seaY - 14) spawnWaterSplash(ep.x, 0.45);
+        state.enemyProjs.splice(i, 1);
+      }
+    }
+  }
+
+  // Record visual projectile motion trails once per frame (clean & lightweight!)
+  for (let i = 0; i < state.playerProjs.length; i++) {
+    const p = state.playerProjs[i];
+    p.trail.push({ x: p.x, y: p.y });
+    if (p.trail.length > 10) p.trail.shift();
   }
 }
 
@@ -1542,10 +1731,8 @@ function update(dt) {
   state.elapsed += dt;
   state.dayTime += dt;
 
-  // Day Progression: smoothly driven by both kill quota and elapsed wave time!
-  const dayDur = getDayDuration(state.day);
-  const killTarget = getDayKillTarget(state.day);
-  const dayProgress = Math.max(state.dayTime / dayDur, state.dayKills / killTarget);
+  // Day Progression
+  const dayProgress = Math.max(state.dayTime / getDayDuration(state.day), state.dayKills / getDayKillTarget(state.day));
   if (dayProgress >= 1.0) {
     state.day += 1;
     state.dayTime = 0;
@@ -1554,12 +1741,11 @@ function update(dt) {
     addPopup(L.worldW * 0.5, 168, `Day ${state.day} 來臨！`, '#ffe066', 20);
   }
 
-  // Boss Flagship arrives on every 5th Day (Day 5, 10, 15...)!
+  // Boss Flagship arrives every 5th Day
   if (state.day >= 5 && state.day % 5 === 0 && state.bossSpawnedForDay !== state.day) {
     state.bossSpawnedForDay = state.day;
-    const spawned = spawnEnemy('dreadnought');
-    if (spawned) {
-      addPopup(L.worldW * 0.5, 172, '警報：黑鬍子海盜旗艦進犯！', '#ff7043', 19);
+    if (spawnEnemy('dreadnought')) {
+      addPopup(L.worldW * 0.5, 198, '警報：黑鬍子海盜旗艦進犯！', '#ff7043', 19);
     }
   }
 
@@ -1571,24 +1757,24 @@ function update(dt) {
     const dir = w.id === 'wind' && Math.random() < 0.35 ? -1 : 1;
     state.targetWindX = w.wind * dir;
     state.weatherTimer = 36;
-    addPopup(L.worldW * 0.5, 165, `海象變化：${w.name}`, '#fff7d6', 16);
+    addPopup(L.worldW * 0.5, 168, `海象變化：${w.name}`, '#fff7d6', 16);
   }
   state.windX += (state.targetWindX - state.windX) * Math.min(1, dt * 1.4);
-  if (WEATHER_STATES[state.weatherIdx].id === 'storm' && Math.random() < dt * 0.11) {
-    state.lightningFlash = 0.22;
-  }
+  const isRaining = WEATHER_STATES[state.weatherIdx].rain > 0;
+  if (isRaining && Math.random() < dt * 0.11) state.lightningFlash = 0.22;
   if (state.lightningFlash > 0) state.lightningFlash = Math.max(0, state.lightningFlash - dt);
 
-  if (state.comboTimer > 0) {
-    state.comboTimer -= dt;
-    if (state.comboTimer <= 0) resetCombo();
-  }
+  if (state.comboTimer > 0) { state.comboTimer -= dt; if (state.comboTimer <= 0) resetCombo(); }
   if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 30);
   if (state.towerFlash > 0) state.towerFlash = Math.max(0, state.towerFlash - dt);
   if (state.catapultRecoil > 0) state.catapultRecoil = Math.max(0, state.catapultRecoil - dt * 4.5);
   if (state.shieldTimer > 0) state.shieldTimer = Math.max(0, state.shieldTimer - dt);
   if (state.slowmoTimer > 0) state.slowmoTimer = Math.max(0, state.slowmoTimer - dt);
   if (state.overdriveTimer > 0) state.overdriveTimer = Math.max(0, state.overdriveTimer - dt);
+
+  // Step 3-Section Castle Structural Simulation (fires, rain extinguishing, lean & collapse check!)
+  stepCastleStructure(state, L, dt, isRaining, castleFx);
+  if (state.collapsing) return;
 
   const enemyDt = state.slowmoTimer > 0 ? dt * 0.3 : dt;
   const rushMult = state.rushTimer > 0 ? 2.5 : 1.0;
@@ -1642,10 +1828,9 @@ function update(dt) {
     if (ss.cd > 0) ss.cd = Math.max(0, ss.cd - dt);
   }
 
-  // Tower Addons
   updateTowerAddons(dt);
 
-  // Wave Spawner (respects Enemy Population Cap!)
+  // Wave Spawner (Strictly Enforces Enemy Population Cap!)
   const baseInterval = Math.max(1.25, 3.6 - state.day * 0.14);
   state.spawnTimer -= dt * rushMult;
   if (state.spawnTimer <= 0) {
@@ -1656,140 +1841,19 @@ function update(dt) {
       for (let b = 0; b < burst; b++) spawnEnemy();
       state.spawnTimer = baseInterval * (0.78 + Math.random() * 0.44);
     } else {
-      // At cap: wait briefly before re-checking
       state.spawnTimer = 0.65;
     }
   }
 
-  // Update Player Projectiles
-  const effWind = getEffectiveWind();
-  const effGrav = getEffectiveGravity();
-  for (let i = state.playerProjs.length - 1; i >= 0; i--) {
-    const p = state.playerProjs[i];
-    p.trail.push({ x: p.x, y: p.y });
-    if (p.trail.length > 10) p.trail.shift();
+  // 120Hz Sub-Stepped Ballistics & CCD Collision
+  stepProjectilesPhysics(dt, enemyDt);
 
-    p.vx += effWind * dt;
-    p.vy += effGrav * dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.rot += dt * 7.2;
-
-    // Cluster bomb splits on descent
-    if (p.type === 'cluster' && !p.splitDone && p.vy > 40) {
-      p.splitDone = true;
-      sound.playThrow('triple');
-      spawnParticles(p.x, p.y, 10, { color: '#ffd54f', speed: 150, life: 0.4 });
-      for (let k = -2; k <= 2; k++) {
-        state.playerProjs.push({
-          type: 'bomb', isShard: true,
-          x: p.x, y: p.y,
-          vx: p.vx * (0.85 + k * 0.14),
-          vy: p.vy + Math.abs(k) * 28 - 40,
-          r: 8.5, damage: Math.round(p.damage * 0.8), aoe: p.aoe,
-          pierceLeft: 1, hitIds: new Set(),
-          burnDps: 0, burnDur: 0, freezeDur: 0, splitDone: true,
-          rot: 0, trail: [], hasHitAnything: true,
-        });
-      }
-      state.playerProjs.splice(i, 1);
-      continue;
-    }
-
-    // Mid-air interception against enemy projectiles!
-    let removed = false;
-    for (let j = state.enemyProjs.length - 1; j >= 0; j--) {
-      const ep = state.enemyProjs[j];
-      const rad = p.r + ep.r + 10;
-      if (distSq(p.x, p.y, ep.x, ep.y) <= rad * rad) {
-        state.enemyProjs.splice(j, 1);
-        p.hasHitAnything = true;
-        registerComboHit();
-        spawnParticles(ep.x, ep.y, 10, { color: '#fff3d6', speed: 145, life: 0.42 });
-        addPopup(ep.x, ep.y - 12, '空中攔截！', '#ffe066', 13);
-        sound.playHit(false);
-        if (p.type === 'bomb' || p.type === 'fire' || p.type === 'frost') {
-          detonatePlayerProj(p);
-          state.playerProjs.splice(i, 1);
-          removed = true;
-          break;
-        }
-      }
-    }
-    if (removed) continue;
-
-    // Hit floating Supply Crates
-    for (let cIdx = state.crates.length - 1; cIdx >= 0; cIdx--) {
-      const cr = state.crates[cIdx];
-      const rad = p.r + 22;
-      if (distSq(p.x, p.y, cr.x, cr.y) <= rad * rad) {
-        state.crates.splice(cIdx, 1);
-        p.hasHitAnything = true;
-        registerComboHit();
-        sound.playBuy();
-        spawnParticles(cr.x, cr.y, 16, { color: '#ffe066', speed: 180, life: 0.6 });
-        if (cr.kind === 'gold') {
-          spawnCoinBurst(cr.x, cr.y - 10, Math.round(52 * getBountyScale(state.day)));
-          addPopup(cr.x, cr.y - 36, '海上寶箱！', '#ffe066', 16);
-        } else if (cr.kind === 'repair') {
-          state.towerHp = Math.min(state.towerMaxHp, state.towerHp + Math.round(state.towerMaxHp * 0.25));
-          state.towerDents.splice(0, 4);
-          state.towerCracks.splice(0, 4);
-          addPopup(cr.x, cr.y - 36, '補給：高塔修繕！', '#8ef56e', 16);
-        } else {
-          state.overdriveTimer = 7.0;
-          addPopup(cr.x, cr.y - 36, '補給：極速裝填 ×2！', '#7ce5ff', 16);
-        }
-        break;
-      }
-    }
-
-    // Hit Enemies (multi-part balloon, crew, shield, sail, weapon, hull!)
-    for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
-      const e = state.enemies[eIdx];
-      if (e.dead || p.hitIds.has(e.id)) continue;
-      const res = handleProjectileEnemyHit(p, e);
-      if (res === 'remove') {
-        state.playerProjs.splice(i, 1);
-        removed = true;
-        break;
-      } else if (res === 'pierce') {
-        p.pierceLeft -= 1;
-        if (p.pierceLeft <= 0) {
-          state.playerProjs.splice(i, 1);
-          removed = true;
-          break;
-        }
-      }
-    }
-    if (removed) continue;
-
-    // Water splash or out of bounds
-    const waterY = getWaveY(p.x);
-    if (p.y >= waterY) {
-      if (p.type === 'bomb' || p.type === 'fire' || p.type === 'frost') {
-        p.y = waterY;
-        detonatePlayerProj(p);
-      } else {
-        spawnWaterSplash(p.x, p.isShard ? 0.45 : 0.78);
-        if (!p.hasHitAnything && !p.isShard) resetCombo();
-      }
-      state.playerProjs.splice(i, 1);
-    } else if (p.x > L.worldW + 150 || p.x < -150 || p.y > L.worldH + 150) {
-      state.playerProjs.splice(i, 1);
-    }
-  }
-
-  // Rolling Stones on Ship Decks
+  // Rolling Stones on Contoured Decks
   for (let i = state.rollingStones.length - 1; i >= 0; i--) {
     const rs = state.rollingStones[i];
     rs.life -= dt;
     const ship = state.enemyMap.get(rs.shipId);
-    if (!ship || ship.dead || rs.life <= 0) {
-      state.rollingStones.splice(i, 1);
-      continue;
-    }
-
+    if (!ship || ship.dead || rs.life <= 0) { state.rollingStones.splice(i, 1); continue; }
     const yPrev = getShipDeckY(ship.type, ship.cfg, rs.ox);
     const nextOx = rs.ox + rs.vx * dt;
     const yNext = getShipDeckY(ship.type, ship.cfg, nextOx);
@@ -1799,7 +1863,7 @@ function update(dt) {
       spawnParticles(ship.x + rs.ox, ship.y + yPrev, 4, { color: '#e6d6bc', speed: 75, life: 0.28 });
     } else {
       const slope = (yNext - yPrev) / Math.max(1, Math.abs(nextOx - rs.ox));
-      rs.vx += (Math.sin(ship.listAngle) * 320 + slope * 250) * dt;
+      rs.vx += (Math.sin(ship.listAngle) * 340 + slope * 260) * dt;
       rs.vx *= Math.pow(0.88, dt);
       rs.ox = nextOx;
     }
@@ -1809,21 +1873,24 @@ function update(dt) {
     for (let cIdx = 0; cIdx < ship.crew.length; cIdx++) {
       const c = ship.crew[cIdx];
       if (c.alive && Math.abs(rs.ox - c.ox) < rs.r + 14 && Math.abs(stoneDeckY - c.oy) < 18) {
-        killCrewMember(ship, c, rs.vx * 0.9, -195, '滾石壓扁！');
-        damageEnemyHull(ship, rs.damage * 0.42, { hitX: ship.x + rs.ox, hitY: ship.y + stoneDeckY });
+        killCrewMember(ship, c, rs.vx * 0.9, -195, false);
+        damageEnemyHull(ship, rs.damage * 0.45, { isRawFinal: true, hitX: ship.x + rs.ox, hitY: ship.y + stoneDeckY });
       }
     }
 
     if (Math.abs(rs.vx) < 14 && rs.life < 1.5) {
       state.rollingStones.splice(i, 1);
     } else if (Math.abs(rs.ox) > ship.cfg.width * 0.52) {
+      const rx = ship.x + rs.ox;
+      const ry = ship.y - ship.cfg.height;
       state.playerProjs.push({
         type: 'stone', isShard: true,
-        x: ship.x + rs.ox, y: ship.y - ship.cfg.height,
-        vx: rs.vx * 1.1, vy: -40, r: rs.r, damage: rs.damage,
-        aoe: 0, pierceLeft: 1, hitIds: new Set([ship.id]),
+        x: rx, y: ry, prevX: rx, prevY: ry,
+        vx: rs.vx * 1.1, vy: -40, r: rs.r, mass: 0.85, drag: 0.0002, restitution: 0.35,
+        dmgType: 'blunt', armorPen: 0.1, canSkip: false,
+        damage: rs.damage, aoe: 0, pierceLeft: 1, hitIds: new Set([ship.id]),
         burnDps: 0, burnDur: 0, freezeDur: 0, splitDone: true,
-        rot: rs.rot, trail: [], hasHitAnything: true,
+        rot: rs.rot, omega: 8, trail: [], hasHitAnything: true,
       });
       state.rollingStones.splice(i, 1);
     }
@@ -1835,7 +1902,6 @@ function update(dt) {
     r.x += r.vx * dt;
     r.y += r.vy * dt;
     const wy = getWaveY(r.x);
-
     if (r.type === 'arrow') {
       let hit = false;
       for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
@@ -1845,25 +1911,20 @@ function update(dt) {
         if (Math.abs(r.x - e.x) < e.cfg.width * 0.54 && Math.abs(r.y - cy) < e.cfg.height * 0.7 + 16) {
           for (let cIdx = 0; cIdx < e.crew.length; cIdx++) {
             const c = e.crew[cIdx];
-            if (c.alive && Math.abs((e.x + c.ox) - r.x) < 22) killCrewMember(e, c, -60, -155, '箭雨貫穿！');
+            if (c.alive && Math.abs((e.x + c.ox) - r.x) < 22) killCrewMember(e, c, -60, -155, false);
           }
           if (e.cfg.air && e.balloonHp > 0) {
             e.balloonHp -= r.damage;
             if (e.balloonHp <= 0) { e.balloonHp = 0; e.crashing = true; sound.playBalloonPop(); }
           }
-          damageEnemyHull(e, r.damage, { hitX: r.x, hitY: r.y });
+          damageEnemyHull(e, r.damage, { dmgType: 'pierce', armorPen: 0.35, hitX: r.x, hitY: r.y });
           hit = true;
           break;
         }
       }
-      if (hit || r.y >= wy) {
-        if (!hit) spawnWaterSplash(r.x, 0.35);
-        state.rainArrows.splice(i, 1);
-      }
+      if (hit || r.y >= wy) { if (!hit) spawnWaterSplash(r.x, 0.35); state.rainArrows.splice(i, 1); }
     } else {
-      if (Math.random() < 0.65) {
-        spawnParticles(r.x, r.y, 1, { color: '#ff9800', speed: 35, gravity: -20, size: 3.6, life: 0.26 });
-      }
+      if (Math.random() < 0.65) spawnParticles(r.x, r.y, 1, { color: '#ff9800', speed: 35, gravity: -20, size: 3.6, life: 0.26 });
       let hitEnemy = false;
       for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
         const e = state.enemies[eIdx];
@@ -1874,13 +1935,14 @@ function update(dt) {
       }
       if (hitEnemy || r.y >= wy) {
         const ey = Math.min(r.y, wy);
-        spawnExplosion(r.x, ey, 115, true);
+        spawnExplosion(r.x, ey, 118, true);
         for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
           const e = state.enemies[eIdx];
           if (e.dead) continue;
-          const rad = 115 + e.cfg.width * 0.42;
+          const rad = 118 + e.cfg.width * 0.42;
           if (distSq(e.x, e.y, r.x, ey) <= rad * rad) {
-            damageEnemyHull(e, r.damage, { burnDps: 20, burnDur: 4.2, breachForce: true });
+            applyShipImpactImpulse(e, r.x, ey, (e.x - r.x) * 2.5, -220, 2.0);
+            damageEnemyHull(e, r.damage, { dmgType: 'fire', armorPen: 0.55, burnDps: 22, burnDur: 4.5, breachForce: true });
           }
         }
         state.rainArrows.splice(i, 1);
@@ -1896,11 +1958,7 @@ function update(dt) {
     let triggered = false;
     for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
       const e = state.enemies[eIdx];
-      if (e.dead || e.cfg.air) continue;
-      if (Math.abs(e.x - m.x) < e.cfg.width * 0.48 + m.radius) {
-        triggered = true;
-        break;
-      }
+      if (!e.dead && !e.cfg.air && Math.abs(e.x - m.x) < e.cfg.width * 0.48 + m.radius) { triggered = true; break; }
     }
     if (triggered) {
       const wy = getWaveY(m.x);
@@ -1910,254 +1968,23 @@ function update(dt) {
         const t = state.enemies[eIdx];
         if (t.dead || t.cfg.air) continue;
         if (Math.abs(t.x - m.x) <= m.aoe + t.cfg.width * 0.4) {
-          t.x = Math.min(L.worldW - 50, t.x + 42);
-          damageEnemyHull(t, m.damage, { ignoreArmor: true, breachForce: true });
+          applyShipImpactImpulse(t, m.x, wy, 220, -240, 2.4);
+          damageEnemyHull(t, m.damage, { ignoreArmor: true, dmgType: 'explosive', breachForce: true });
         }
       }
       state.mines.splice(i, 1);
     }
   }
 
-  // Update Enemies (Movement, Balloon Crashing, Crew & Weapon Combat, Mechanic Healing)
-  for (let i = 0; i < state.enemies.length; i++) {
-    const e = state.enemies[i];
-    if (e.dead) continue;
+  // Tactical Pirate Fleet AI, Buoyancy, Flooding & Attack Telegraphs!
+  stepEnemiesAI(state, L, dt, enemyDt, getWaveY, aiFx);
 
-    e.bobPhase += dt * 3.1;
-    if (e.hitFlash > 0) e.hitFlash -= dt;
-    if (e.fireRecoil > 0) e.fireRecoil = Math.max(0, e.fireRecoil - dt * 3.5);
-
-    const dmgRatio = 1 - clamp(e.hp / e.maxHp, 0, 1);
-    const waveTilt = Math.cos(e.bobPhase) * (0.035 + WEATHER_STATES[state.weatherIdx].waveAmp * 0.004);
-    e.listAngle = e.crashing
-      ? e.listAngle + dt * 1.4
-      : (waveTilt + (e.cfg.air ? 0 : dmgRatio * 0.25 * (e.id % 2 === 0 ? 1 : -1)));
-
-    // Punctured Airship Spiral Crash! (Can smash into pirate ships below!)
-    if (e.cfg.air && e.crashing) {
-      e.crashVy += 420 * dt;
-      e.y += e.crashVy * dt;
-      e.x -= 45 * dt;
-      if (Math.random() < dt * 16) {
-        spawnParticles(e.x, e.y - 30, 1, { color: 'rgba(55,50,46,0.72)', speed: 40, gravity: -60, size: 5.5, life: 0.65 });
-      }
-      // Check crash into surface enemy ships!
-      for (let j = 0; j < state.enemies.length; j++) {
-        const other = state.enemies[j];
-        if (other.dead || other === e || other.cfg.air) continue;
-        if (Math.abs(other.x - e.x) < (other.cfg.width + e.cfg.width) * 0.42 && e.y >= other.y - other.cfg.height - 10) {
-          addPopup(other.x, other.y - 54, '飛艇墜毀砸船！', '#ffab40', 16);
-          damageEnemyHull(other, Math.round(e.maxHp * 0.85), { ignoreArmor: true, burnDps: 18, burnDur: 3.5, breachForce: true });
-          sinkEnemyShip(e, false);
-          break;
-        }
-      }
-      if (!e.dead && e.y >= getWaveY(e.x) - 10) {
-        spawnWaterSplash(e.x, 1.35);
-        sinkEnemyShip(e, false);
-      }
-      continue;
-    }
-
-    if (!e.cfg.air) e.y = getWaveY(e.x) + dmgRatio * 11;
-
-    // Damage smoke
-    if (dmgRatio > 0.45 && Math.random() < dt * 5.5) {
-      spawnParticles(e.x + (Math.random() - 0.5) * e.cfg.width * 0.35, e.y - (e.cfg.air ? 10 : e.cfg.height), 1, {
-        color: 'rgba(72, 66, 62, 0.58)', speed: 32, gravity: -52, size: 5, life: 0.72,
-      });
-    }
-
-    // Burn DoT
-    if (e.burnTimer > 0) {
-      e.burnTimer -= dt;
-      if (Math.random() < dt * 14) {
-        spawnParticles(e.x + (Math.random() - 0.5) * e.cfg.width * 0.45, e.y - 18, 1, {
-          color: '#ff7043', speed: 45, gravity: -88, size: 3.6, life: 0.36,
-        });
-      }
-      e.hp -= e.burnDps * dt;
-      if (e.hp <= 0) { sinkEnemyShip(e, false); continue; }
-    }
-
-    // Check if all crew eliminated -> ship loses control and sinks!
-    let aliveCrew = 0;
-    for (let cIdx = 0; cIdx < e.crew.length; cIdx++) if (e.crew[cIdx].alive) aliveCrew++;
-    if (aliveCrew === 0) {
-      e.unmannedTimer += dt;
-      e.hp -= e.maxHp * 0.28 * dt;
-      if (e.unmannedTimer > 2.2 || e.hp <= 0) {
-        sinkEnemyShip(e, false);
-        continue;
-      }
-      continue;
-    }
-
-    if (e.freezeTimer > 0) {
-      e.freezeTimer = Math.max(0, e.freezeTimer - dt);
-      continue;
-    }
-
-    // Movement (sail loss slows sailing ships by 60%!)
-    const sailSlow = (e.cfg.hasSail && e.sailHp <= 0) ? 0.4 : 1.0;
-    const moveSpeed = e.speed * sailSlow * (state.rushTimer > 0 ? 1.7 : 1.0);
-
-    if (!e.stopped && e.x > e.stopX) {
-      e.x = Math.max(e.stopX, e.x - moveSpeed * enemyDt);
-      if (!e.cfg.air && Math.random() < dt * 6) {
-        spawnParticles(e.x - e.cfg.width * 0.42, getWaveY(e.x) + 3, 1, {
-          color: 'rgba(235, 253, 255, 0.8)', speed: 48, gravity: 185, size: 2.5, life: 0.34, spread: 1.0, angle: -0.9,
-        });
-      }
-      if (e.x <= e.stopX) {
-        if (e.cfg.kamikaze) {
-          damageTower(e.damage * 1.45, L.towerBaseY - 40);
-          sinkEnemyShip(e, true);
-          continue;
-        }
-        e.stopped = true;
-        // Carrier deploys 2-3 raiders strictly respecting the enemy cap!
-        if (e.cfg.carrier && !e.deployed) {
-          e.deployed = true;
-          const caps = getEnemyCaps(state.day, L.isPortrait);
-          const room = Math.max(0, caps.totalMax - getActiveDomainCounts().total);
-          const deployN = Math.min(3, room);
-          if (deployN > 0) {
-            addPopup(e.x, e.y - 68, `母艦釋放 ${deployN} 艘突擊艇！`, '#ffe066', 15);
-            for (let d = 0; d < deployN; d++) {
-              spawnEnemy('miniRaider', e.x - 24 + d * 26);
-            }
-          }
-        }
-      }
-    } else {
-      e.stopped = true;
-
-      // Pirate Mechanic Barge heals nearby allied ships!
-      if (e.cfg.healer) {
-        e.healTimer -= enemyDt;
-        if (e.healTimer <= 0) {
-          e.healTimer = e.cfg.healCd || 4.5;
-          let healed = false;
-          for (let j = 0; j < state.enemies.length; j++) {
-            const ally = state.enemies[j];
-            if (ally.dead || ally === e || ally.hp >= ally.maxHp * 0.96) continue;
-            if (Math.abs(ally.x - e.x) < 270) {
-              ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.16));
-              if (ally.cracks.length > 0) ally.cracks.pop();
-              spawnParticles(ally.x, ally.y - 24, 7, { color: '#8ef56e', speed: 90, gravity: -60, size: 3.4, life: 0.55 });
-              healed = true;
-            }
-          }
-          if (healed) addPopup(e.x, e.y - 54, '海盜工匠搶修！', '#8ef56e', 13);
-        }
-      }
-
-      // Independent Weapon Station Combat (only fires if weapon intact AND assigned crew alive!)
-      for (let wIdx = 0; wIdx < e.weapons.length; wIdx++) {
-        const wObj = e.weapons[wIdx];
-        if (wObj.destroyed) { wObj.windup = 0; continue; }
-        if (wObj.recoil > 0) wObj.recoil = Math.max(0, wObj.recoil - dt * 3.8);
-
-        // Find crew operating this weapon (if any)
-        const op = e.crew.find((c) => c.weaponIdx === wIdx && c.alive);
-        if (!op) { wObj.windup = 0; continue; }
-
-        wObj.cdTimer -= enemyDt;
-        wObj.windup = wObj.cdTimer <= 1.15 ? clamp(1 - wObj.cdTimer / 1.15, 0, 1) : 0;
-        op.windup = Math.max(op.windup || 0, wObj.windup);
-
-        if (wObj.cdTimer <= 0) {
-          const dayEase = state.day === 1 ? 1.18 : 1.0;
-          wObj.cdTimer = wObj.cd * dayEase * (0.9 + Math.random() * 0.22);
-          wObj.windup = 0;
-          wObj.recoil = 1.0;
-          e.fireRecoil = 1.0;
-          fireFromEnemyPoint(
-            e,
-            e.x + wObj.ox - 18,
-            e.y + wObj.oy - 7,
-            wObj.projType,
-            Math.round(e.damage * (wObj.dmgMult || 1))
-          );
-        }
-      }
-
-      // Independent Archer Crew Combat (even if cannon is destroyed, archer keeps shooting!)
-      for (let cIdx = 0; cIdx < e.crew.length; cIdx++) {
-        const c = e.crew[cIdx];
-        if (!c.alive || !c.projType) continue;
-        c.cdTimer -= enemyDt;
-        c.windup = c.cdTimer <= 0.95 ? clamp(1 - c.cdTimer / 0.95, 0, 1) : 0;
-        if (c.cdTimer <= 0) {
-          const dayEase = state.day === 1 ? 1.18 : 1.0;
-          c.cdTimer = (c.cd || 3.6) * dayEase * (0.9 + Math.random() * 0.22);
-          c.windup = 0;
-          fireFromEnemyPoint(e, e.x + c.ox - 12, e.y + c.oy - 18, c.projType, e.damage);
-        }
-      }
-    }
-  }
-
-  // Live soft anti-overlap separation for sea ships & airships so silhouettes stay crisp!
-  const minBoundX = L.towerX + L.towerW * 0.5 + 110;
-  const maxBoundX = L.worldW - 72;
-  for (let i = 0; i < state.enemies.length; i++) {
-    const a = state.enemies[i];
-    if (a.dead || a.crashing || a.cfg.kamikaze) continue;
-    for (let j = i + 1; j < state.enemies.length; j++) {
-      const b = state.enemies[j];
-      if (b.dead || b.crashing || b.cfg.kamikaze || a.cfg.air !== b.cfg.air) continue;
-      if (a.cfg.air && Math.abs(a.y - b.y) > 76) continue;
-      const minGap = (a.cfg.width + b.cfg.width) * 0.54;
-      const dx = b.x - a.x;
-      const absDx = Math.abs(dx);
-      if (absDx < minGap) {
-        const push = (minGap - absDx) * Math.min(1, dt * 3.0);
-        const dir = dx >= 0 ? 1 : -1;
-        const leftShip = dir >= 0 ? a : b;
-        const rightShip = dir >= 0 ? b : a;
-        if (rightShip.x >= maxBoundX - 10) {
-          leftShip.x = clamp(leftShip.x - push, minBoundX, maxBoundX);
-        } else {
-          leftShip.x = clamp(leftShip.x - push * 0.5, minBoundX, maxBoundX);
-          rightShip.x = clamp(rightShip.x + push * 0.5, minBoundX, maxBoundX);
-        }
-      }
-    }
-  }
-
-  // Cleanly compact dead enemies once per step!
+  // Compact dead enemies cleanly once per step
   let writeIdx = 0;
   for (let i = 0; i < state.enemies.length; i++) {
     if (!state.enemies[i].dead) state.enemies[writeIdx++] = state.enemies[i];
   }
   state.enemies.length = writeIdx;
-
-  // Update Enemy Projectiles
-  for (let i = state.enemyProjs.length - 1; i >= 0; i--) {
-    const ep = state.enemyProjs[i];
-    ep.vx += state.windX * 0.35 * enemyDt;
-    ep.vy += ep.gravity * enemyDt;
-    ep.x += ep.vx * enemyDt;
-    ep.y += ep.vy * enemyDt;
-
-    if (
-      ep.x - ep.r <= L.towerX + L.towerW * 0.52 &&
-      ep.x + ep.r >= L.towerX - L.towerW * 0.52 &&
-      ep.y + ep.r >= L.towerTopY - 12 &&
-      ep.y - ep.r <= L.towerBaseY
-    ) {
-      damageTower(ep.damage, ep.y);
-      state.enemyProjs.splice(i, 1);
-      continue;
-    }
-
-    if (ep.y >= getWaveY(ep.x) || ep.x < -60) {
-      if (ep.y >= L.seaY - 14) spawnWaterSplash(ep.x, 0.45);
-      state.enemyProjs.splice(i, 1);
-    }
-  }
 
   updateVisualSubsystems(dt);
 
@@ -2171,7 +1998,6 @@ function update(dt) {
 function updateTowerAddons(dt) {
   const fPow = getForgePowerMult(state.forge.power);
 
-  // 1. Auto Ballista (scales with addon lv + forge power!)
   if (state.addons.ballista > 0 && state.enemies.length > 0) {
     state.ballistaTimer -= dt;
     if (state.ballistaTimer <= 0) {
@@ -2188,14 +2014,13 @@ function updateTowerAddons(dt) {
         const dmg = Math.round((15 + lv * 8) * Math.pow(fPow, 0.78));
         state.tracers.push({ x1: bx, y1: by, x2: nearest.x, y2: nearest.y - (nearest.cfg.air ? 0 : nearest.cfg.height * 0.5), life: 0.14, color: '#fff3c4' });
         const aliveC = nearest.crew.find((c) => c.alive);
-        if (aliveC && Math.random() < 0.4) killCrewMember(nearest, aliveC, 85, -140, '連弩點殺！');
-        damageEnemyHull(nearest, dmg, { hitX: nearest.x, hitY: nearest.y - 14 });
+        if (aliveC && Math.random() < 0.4) killCrewMember(nearest, aliveC, 85, -140, false);
+        damageEnemyHull(nearest, dmg, { dmgType: 'pierce', armorPen: 0.35, hitX: nearest.x, hitY: nearest.y - 14 });
         sound.playThrow('triple');
       }
     }
   }
 
-  // 2. AA Intercept Turret (Shoots down incoming shots & punctures balloons!)
   if (state.addons.aa > 0) {
     state.aaTimer -= dt;
     if (state.aaTimer <= 0) {
@@ -2204,7 +2029,7 @@ function updateTowerAddons(dt) {
       const ay = L.towerTopY + 18;
       let threatIdx = -1;
       for (let i = 0; i < state.enemyProjs.length; i++) {
-        if (state.enemyProjs[i].x < L.worldW * 0.68) { threatIdx = i; break; }
+        if (!state.enemyProjs[i].reflected && state.enemyProjs[i].x < L.worldW * 0.68) { threatIdx = i; break; }
       }
       if (threatIdx !== -1) {
         const threat = state.enemyProjs[threatIdx];
@@ -2227,17 +2052,17 @@ function updateTowerAddons(dt) {
               addPopup(airTarget.x, airTarget.y - 44, '防空擊墜！', '#7ce5ff', 14);
             }
           }
-          damageEnemyHull(airTarget, dmg * 0.75, { hitX: airTarget.x, hitY: airTarget.y });
+          damageEnemyHull(airTarget, dmg * 0.75, { dmgType: 'pierce', armorPen: 0.3, hitX: airTarget.x, hitY: airTarget.y });
         }
       }
     }
   }
 
-  // 3. Auto Repair Carpenters (scales as % of towerMaxHp!)
+  // Auto Repair Carpenters (intelligently repairs weakest section & extinguishes fires!)
   if (state.addons.repairbot > 0 && state.towerHp < state.towerMaxHp) {
     const lv = state.addons.repairbot;
-    const healRate = state.towerMaxHp * (0.008 + lv * 0.0035);
-    state.towerHp = Math.min(state.towerMaxHp, state.towerHp + healRate * dt);
+    const healPerSec = state.towerMaxHp * (0.0085 + lv * 0.0036);
+    repairCastleStructure(state, healPerSec * dt, false);
     state.repairTick += dt;
     if (state.repairTick >= 3.2) {
       state.repairTick = 0;
@@ -2247,7 +2072,6 @@ function updateTowerAddons(dt) {
     }
   }
 
-  // 4. Coastal Bronze Mortar (scales with addon lv + forge power!)
   if (state.addons.mortar > 0 && state.enemies.length > 0) {
     state.mortarTimer -= dt;
     if (state.mortarTimer <= 0) {
@@ -2257,14 +2081,16 @@ function updateTowerAddons(dt) {
       if (target && !target.dead) {
         const mx = L.towerX + L.towerW * 0.44;
         const my = L.towerTopY + (L.towerBaseY - L.towerTopY) * 0.56;
-        const q = solveQuickBallistic(target.x, target.y - 12);
+        const vel = solveBallisticVelocity(mx, my, target.x, target.y - 12, 1.15, 1.35, 0.00022, getEffectiveWind(), getEffectiveGravity());
         state.playerProjs.push({
           type: 'bomb', isShard: true,
-          x: mx, y: my, vx: q.vx, vy: q.vy - 36, r: 10,
+          x: mx, y: my, prevX: mx, prevY: my,
+          vx: vel.vx, vy: vel.vy, r: 10, mass: 1.35, drag: 0.00022, restitution: 0.15,
+          dmgType: 'explosive', armorPen: 0.7, canSkip: false,
           damage: Math.round((34 + lv * 16) * Math.pow(fPow, 0.8)),
           aoe: 88 + lv * 6, pierceLeft: 1, hitIds: new Set(),
           burnDps: 0, burnDur: 0, freezeDur: 0, splitDone: true,
-          rot: 0, trail: [], hasHitAnything: true,
+          rot: 0, omega: 8, trail: [], hasHitAnything: true,
         });
         sound.playThrow('bomb');
       }
@@ -2273,7 +2099,6 @@ function updateTowerAddons(dt) {
 }
 
 function updateVisualSubsystems(dt) {
-  // Coin Drops
   const magnetLv = state.addons.magnet;
   for (let i = state.coinDrops.length - 1; i >= 0; i--) {
     const c = state.coinDrops[i];
@@ -2285,23 +2110,16 @@ function updateVisualSubsystems(dt) {
       c.x += c.vx * dt;
       c.y += c.vy * dt;
     } else {
-      const tx = L.worldW - 150;
-      const ty = 34;
+      const tx = L.worldW - 150, ty = 34;
       const pullSpeed = 540 + magnetLv * 220;
-      const dx = tx - c.x;
-      const dy = ty - c.y;
+      const dx = tx - c.x, dy = ty - c.y;
       const dist = Math.hypot(dx, dy);
-      if (dist < 32 || c.life > 2.2) {
-        state.coins += c.val;
-        state.coinDrops.splice(i, 1);
-        continue;
-      }
+      if (dist < 32 || c.life > 2.2) { state.coins += c.val; state.coinDrops.splice(i, 1); continue; }
       c.x += (dx / dist) * pullSpeed * dt;
       c.y += (dy / dist) * pullSpeed * dt;
     }
   }
 
-  // Ragdolls
   for (let i = state.ragdolls.length - 1; i >= 0; i--) {
     const rg = state.ragdolls[i];
     rg.life -= dt;
@@ -2309,15 +2127,10 @@ function updateVisualSubsystems(dt) {
     rg.x += rg.vx * dt;
     rg.y += rg.vy * dt;
     rg.rot += rg.vrot * dt;
-    if (rg.y >= getWaveY(rg.x)) {
-      spawnWaterSplash(rg.x, 0.45);
-      state.ragdolls.splice(i, 1);
-    } else if (rg.life <= 0) {
-      state.ragdolls.splice(i, 1);
-    }
+    if (rg.y >= getWaveY(rg.x)) { spawnWaterSplash(rg.x, 0.45); state.ragdolls.splice(i, 1); }
+    else if (rg.life <= 0) state.ragdolls.splice(i, 1);
   }
 
-  // Debris
   for (let i = state.debris.length - 1; i >= 0; i--) {
     const d = state.debris[i];
     d.life -= dt;
@@ -2328,7 +2141,6 @@ function updateVisualSubsystems(dt) {
     if (d.y >= getWaveY(d.x) || d.life <= 0) state.debris.splice(i, 1);
   }
 
-  // Sinking Ships
   for (let i = state.sinking.length - 1; i >= 0; i--) {
     const s = state.sinking[i];
     s.life -= dt;
@@ -2339,7 +2151,6 @@ function updateVisualSubsystems(dt) {
     if (s.life <= 0) state.sinking.splice(i, 1);
   }
 
-  // Tidal Waves
   for (let i = state.waves.length - 1; i >= 0; i--) {
     const wv = state.waves[i];
     wv.x += wv.vx * dt;
@@ -2351,15 +2162,15 @@ function updateVisualSubsystems(dt) {
       if (e.dead || e.cfg.air || wv.hitIds.has(e.id)) continue;
       if (Math.abs(e.x - wv.x) < wv.width * 0.65 + e.cfg.width * 0.42) {
         wv.hitIds.add(e.id);
-        e.x = Math.min(L.worldW - 45, e.x + 170);
+        applyShipImpactImpulse(e, e.x - 20, e.y, 380, -140, 2.5);
+        interruptEnemyTelegraph(e, aiFx, true);
         e.stopped = false;
-        damageEnemyHull(e, wv.damage, { hitX: e.x, hitY: e.y - 16 });
+        damageEnemyHull(e, wv.damage, { dmgType: 'blunt', armorPen: 0.4, hitX: e.x, hitY: e.y - 16 });
       }
     }
     if (wv.x > L.worldW + 120) state.waves.splice(i, 1);
   }
 
-  // Lightning, Tracers, Particles, Popups, Plumes, Ripples
   for (let i = state.lightningBolts.length - 1; i >= 0; i--) {
     state.lightningBolts[i].life -= dt;
     if (state.lightningBolts[i].life <= 0) state.lightningBolts.splice(i, 1);
@@ -2394,10 +2205,9 @@ function updateVisualSubsystems(dt) {
     if (rp.life <= 0) state.ripples.splice(i, 1);
   }
 
-  // Drifting Clouds & Seabirds
   for (let i = 0; i < state.clouds.length; i++) {
     const cl = state.clouds[i];
-    cl.x += (cl.speed + state.windX * 0.14) * dt;
+    cl.x += (cl.speed + state.windX * (cl.far ? 0.06 : 0.14)) * dt;
     if (cl.x > L.worldW + 140) cl.x = -120;
     else if (cl.x < -140) cl.x = L.worldW + 120;
   }
@@ -2408,7 +2218,6 @@ function updateVisualSubsystems(dt) {
     if (b.x < -80) { b.x = L.worldW + 80; b.y = 85 + Math.random() * 130; }
   }
 
-  // Storm Rain
   if (WEATHER_STATES[state.weatherIdx].rain > 0) {
     for (let i = 0; i < state.rainDrops.length; i++) {
       const rd = state.rainDrops[i];
@@ -2421,7 +2230,7 @@ function updateVisualSubsystems(dt) {
 }
 
 // ============================================================
-// RENDER PIPELINE (OFFSCREEN BACKDROP + CARTOON LAYERS)
+// RENDER PIPELINE (MULTI-PLANE DEPTH + CARTOON LAYERS)
 // ============================================================
 function render() {
   ctx.setTransform(L.dpr, 0, 0, L.dpr, 0, 0);
@@ -2429,7 +2238,6 @@ function render() {
   const vh = window.innerHeight;
   const wState = WEATHER_STATES[state.weatherIdx] || WEATHER_STATES[0];
 
-  // Fill outer margin cleanly with sky color (zero ugly black bars!)
   ctx.fillStyle = wState.skyTop;
   ctx.fillRect(0, 0, vw, vh);
 
@@ -2439,21 +2247,17 @@ function render() {
   ctx.translate(L.offsetX + shakeX, L.offsetY + shakeY);
   ctx.scale(L.scale, L.scale);
 
-  // 1. Hand-painted cached backdrop (mountains, pines, hills, ruins, cliff, bay)
   drawPaintedBackdrop(ctx, L, state);
-
-  // 2. Animated water shimmer behind ships
   drawBaySurfaceBack(ctx, L, state);
 
-  // 3. Castle Tower, Catapult & Defender Stickman
   drawCastleTower(ctx, L, state);
   if (!state.collapsing) drawCatapultAndDefender(ctx, L, state);
   drawShieldDome(ctx, L, state);
 
-  // 4. Sea Mines, Crates, Sinking Ships, Active Pirate Ships & Balloons
   drawMines(ctx, state, getWaveY);
   drawSupplyCrates(ctx, state);
   drawSinkingShips(ctx, state, state.windX);
+  drawMechanicRepairBeams(ctx, state);
   for (let i = 0; i < state.enemies.length; i++) {
     const e = state.enemies[i];
     if (!e.dead) drawEnemyEntity(ctx, e, state.elapsed, state.windX);
@@ -2461,18 +2265,15 @@ function render() {
   drawRollingStones(ctx, state);
   drawRagdolls(ctx, state);
 
-  // 5. Semi-Transparent Underwater Cutaway Front Band (over ship bottoms & splashes!)
   drawUnderwaterCutawayFront(ctx, L, state, getWaveY);
 
-  // 6. Projectiles, Skills, Debris, Coins, Particles, Weather, Aim Arc, Popups
   drawProjectiles(ctx, state);
   drawSkillsAndFX(ctx, L, state);
   drawWeatherEffects(ctx, L, state);
-  drawAimTrajectory(ctx, L, state, getEffectiveWind(), getEffectiveGravity());
+  drawAimTrajectory(ctx, L, state, getEffectiveWind(), getEffectiveGravity(), getActiveLauncher().speedMult);
   drawSkillTargetingOverlay(ctx, L, state);
   drawPopups(ctx, state);
 
-  // Subtle lightning flash
   if (state.lightningFlash > 0) {
     ctx.fillStyle = `rgba(255, 255, 255, ${state.lightningFlash * 0.45})`;
     ctx.fillRect(-160, -120, L.worldW + 320, L.worldH + 240);
@@ -2482,8 +2283,16 @@ function render() {
 }
 
 // ============================================================
-// DIRTY-CHECKED HUD & DOCKS (ZERO UNNECESSARY DOM MUTATIONS!)
+// DIRTY-CHECKED HUD, 3-SECTION CASTLE INDICATOR & SHOP
 // ============================================================
+function sectionColorClass(sec) {
+  if (sec.burnTimer > 0) return 'burn';
+  const r = sec.hp / Math.max(1, sec.maxHp);
+  if (r <= 0.35) return 'crit';
+  if (r <= 0.68) return 'warn';
+  return 'ok';
+}
+
 function renderProjectileDock() {
   dom.projectileDock.innerHTML = '';
   projBtnMap.clear();
@@ -2511,10 +2320,7 @@ function renderProjectileDock() {
       btn,
       badge: btn.querySelector('.orb-badge'),
       fill: btn.querySelector('.orb-fill'),
-      lastBadge: '',
-      lastPct: -1,
-      lastActive: null,
-      lastLocked: null,
+      lastBadge: '', lastPct: -1, lastActive: null, lastLocked: null,
     });
   });
 }
@@ -2552,8 +2358,7 @@ function renderSkillDock() {
       };
       const onCancel = () => { cleanup(); state.draggingSkill = null; };
       const onMove = (ev) => {
-        const dx = ev.clientX - sx;
-        const dy = ev.clientY - sy;
+        const dx = ev.clientX - sx, dy = ev.clientY - sy;
         if (mode === 'tap' && Math.hypot(dx, dy) > 9) {
           const intoField = L.isPortrait
             ? (dy < -10 && Math.abs(dy) > Math.abs(dx))
@@ -2564,9 +2369,7 @@ function renderSkillDock() {
             state.activeTargetSkill = null;
             dom.skillDragGhost.innerHTML = `<span class="ico">${ICONS[def.icon]}</span>`;
             dom.skillDragGhost.classList.remove('hidden');
-          } else {
-            mode = 'scroll';
-          }
+          } else mode = 'scroll';
         }
         if (mode === 'drag') {
           const wp = screenToWorld(ev.clientX, ev.clientY);
@@ -2588,11 +2391,9 @@ function renderSkillDock() {
         }
         if (ss.count <= 0) { openShop('skill'); return; }
         if (ss.cd > 0) return;
-        if (!def.targeted) {
-          castSkill(def.id, L.towerX);
-        } else if (state.activeTargetSkill === def.id) {
-          cancelSkillTargeting();
-        } else {
+        if (!def.targeted) castSkill(def.id, L.towerX);
+        else if (state.activeTargetSkill === def.id) cancelSkillTargeting();
+        else {
           state.activeTargetSkill = def.id;
           dom.targetHintText.textContent = `點擊海灣施放「${def.name}」`;
           dom.targetHint.classList.remove('hidden');
@@ -2608,30 +2409,35 @@ function renderSkillDock() {
       btn,
       badge: btn.querySelector('.orb-badge'),
       fill: btn.querySelector('.orb-fill'),
-      lastBadge: '',
-      lastPct: -1,
-      lastEmpty: null,
-      lastTargeting: null,
+      lastBadge: '', lastPct: -1, lastEmpty: null, lastTargeting: null,
     });
   });
 }
 
 function updateHudDirty() {
   const tier = TOWER_TIERS[state.towerTier];
-  const dmgRatio = 1 - clamp(state.towerHp / state.towerMaxHp, 0, 1);
+  const secs = state.castle.sections;
 
   if (hudCache.towerTier !== state.towerTier) {
     hudCache.towerTier = state.towerTier;
     dom.towerTierBadge.textContent = tier.name;
     dom.towerTierIcon.innerHTML = getTowerTierIcon(tier);
   }
-  const towerDanger = dmgRatio > 0.62;
+
+  // 3-section castle integrity micro-bars (Parapet / Mid / Base!)
+  const pCls = sectionColorClass(secs.parapet);
+  const mCls = sectionColorClass(secs.mid);
+  const bCls = sectionColorClass(secs.base);
+  if (hudCache.pCls !== pCls && dom.secParapetDot) { hudCache.pCls = pCls; dom.secParapetDot.className = `sec-bar ${pCls}`; }
+  if (hudCache.mCls !== mCls && dom.secMidDot) { hudCache.mCls = mCls; dom.secMidDot.className = `sec-bar ${mCls}`; }
+  if (hudCache.bCls !== bCls && dom.secBaseDot) { hudCache.bCls = bCls; dom.secBaseDot.className = `sec-bar ${bCls}`; }
+
+  const towerDanger = pCls === 'crit' || mCls === 'crit' || bCls === 'crit' || state.castle.leanAngle > state.castle.maxSafeLean * 0.72;
   if (hudCache.towerDanger !== towerDanger) {
     hudCache.towerDanger = towerDanger;
     dom.towerPill.classList.toggle('danger', towerDanger);
   }
 
-  // Day & Wave Progress Bar (matching screenshot top-center!)
   if (hudCache.day !== state.day) {
     hudCache.day = state.day;
     dom.dayText.textContent = `Day ${state.day}`;
@@ -2647,15 +2453,13 @@ function updateHudDirty() {
     if (dom.daySword) dom.daySword.style.left = `${progPct}%`;
   }
 
-  // Enemy Count / Cap badge
   const caps = getEnemyCaps(state.day, L.isPortrait);
   const enemyStr = `${state.enemies.length}/${caps.totalMax}`;
-  if (hudCache.enemyStr !== enemyStr) {
+  if (hudCache.enemyStr !== enemyStr && dom.enemyCapText) {
     hudCache.enemyStr = enemyStr;
-    if (dom.enemyCapText) dom.enemyCapText.textContent = enemyStr;
+    dom.enemyCapText.textContent = enemyStr;
   }
 
-  // Coins
   const coinStr = formatCompact(state.coins);
   if (hudCache.coinStr !== coinStr) {
     hudCache.coinStr = coinStr;
@@ -2663,14 +2467,12 @@ function updateHudDirty() {
     dom.shopCoinText.textContent = coinStr;
   }
 
-  // Timer (only changes once per second)
   const secInt = Math.floor(state.elapsed);
   if (hudCache.secInt !== secInt) {
     hudCache.secInt = secInt;
     dom.timeText.textContent = formatTime(secInt);
   }
 
-  // Weather & Wind
   const w = WEATHER_STATES[state.weatherIdx];
   const windArrow = state.windX < -18 ? ' ←' : state.windX > 18 ? ' →' : '';
   const weatherStr = `${w.name}${windArrow}`;
@@ -2683,19 +2485,14 @@ function updateHudDirty() {
     dom.weatherText.textContent = weatherStr;
   }
 
-  // Game Speed
   if (hudCache.gameSpeed !== state.gameSpeed) {
     hudCache.gameSpeed = state.gameSpeed;
     dom.speedText.textContent = `${state.gameSpeed}×`;
     dom.speedBtn.classList.toggle('speed-on', state.gameSpeed > 1);
   }
 
-  // Floating Status Banners
   const showCombo = state.combo >= 2 && state.comboTimer > 0;
-  if (hudCache.showCombo !== showCombo) {
-    hudCache.showCombo = showCombo;
-    dom.comboBanner.classList.toggle('hidden', !showCombo);
-  }
+  if (hudCache.showCombo !== showCombo) { hudCache.showCombo = showCombo; dom.comboBanner.classList.toggle('hidden', !showCombo); }
   if (showCombo) {
     const cTxt = `${state.combo} 連擊 · 金幣 ×${getComboMultiplier().toFixed(1)}`;
     if (hudCache.cTxt !== cTxt) { hudCache.cTxt = cTxt; dom.comboText.textContent = cTxt; }
@@ -2704,26 +2501,19 @@ function updateHudDirty() {
   }
 
   const showRush = state.rushTimer > 0;
-  if (hudCache.showRush !== showRush) {
-    hudCache.showRush = showRush;
-    dom.rushBanner.classList.toggle('hidden', !showRush);
-  }
+  if (hudCache.showRush !== showRush) { hudCache.showRush = showRush; dom.rushBanner.classList.toggle('hidden', !showRush); }
   if (showRush) {
     const rPct = Math.round((state.rushTimer / state.rushMax) * 100);
     if (hudCache.rPct !== rPct) { hudCache.rPct = rPct; dom.rushFill.style.width = `${rPct}%`; }
   }
 
   const showShield = state.shieldTimer > 0;
-  if (hudCache.showShield !== showShield) {
-    hudCache.showShield = showShield;
-    dom.shieldBanner.classList.toggle('hidden', !showShield);
-  }
+  if (hudCache.showShield !== showShield) { hudCache.showShield = showShield; dom.shieldBanner.classList.toggle('hidden', !showShield); }
   if (showShield) {
     const sTxt = `聖光護盾 ${state.shieldTimer.toFixed(1)}s`;
     if (hudCache.sTxt !== sTxt) { hudCache.sTxt = sTxt; dom.shieldTimerText.textContent = sTxt; }
   }
 
-  // Projectile Orbs (Zero DOM queries!)
   for (let i = 0; i < PROJECTILE_DEFS.length; i++) {
     const def = PROJECTILE_DEFS[i];
     const ps = state.projectiles[def.id];
@@ -2732,37 +2522,16 @@ function updateHudDirty() {
 
     const isActive = state.selectedProj === def.id;
     const isLocked = !ps.unlocked;
-    if (entry.lastActive !== isActive) {
-      entry.lastActive = isActive;
-      entry.btn.classList.toggle('active', isActive);
-    }
-    if (entry.lastLocked !== isLocked) {
-      entry.lastLocked = isLocked;
-      entry.btn.classList.toggle('locked', isLocked);
-    }
+    if (entry.lastActive !== isActive) { entry.lastActive = isActive; entry.btn.classList.toggle('active', isActive); }
+    if (entry.lastLocked !== isLocked) { entry.lastLocked = isLocked; entry.btn.classList.toggle('locked', isLocked); }
 
-    const badgeText = isLocked
-      ? `${def.unlockCost}G`
-      : def.infinite && ps.charges >= def.maxCharges
-        ? '∞'
-        : `${ps.charges}`;
-    if (entry.lastBadge !== badgeText) {
-      entry.lastBadge = badgeText;
-      entry.badge.textContent = badgeText;
-    }
+    const badgeText = isLocked ? `${def.unlockCost}G` : def.infinite && ps.charges >= def.maxCharges ? '∞' : `${ps.charges}`;
+    if (entry.lastBadge !== badgeText) { entry.lastBadge = badgeText; entry.badge.textContent = badgeText; }
 
-    const pct = isLocked
-      ? 0
-      : ps.charges >= def.maxCharges
-        ? 0
-        : Math.round((1 - ps.timer / getEffectiveReload(def)) * 100);
-    if (entry.lastPct !== pct) {
-      entry.lastPct = pct;
-      entry.fill.style.height = `${pct}%`;
-    }
+    const pct = isLocked ? 0 : ps.charges >= def.maxCharges ? 0 : Math.round((1 - ps.timer / getEffectiveReload(def)) * 100);
+    if (entry.lastPct !== pct) { entry.lastPct = pct; entry.fill.style.height = `${pct}%`; }
   }
 
-  // Skill Orbs (Zero DOM queries!)
   for (let i = 0; i < SKILL_DEFS.length; i++) {
     const def = SKILL_DEFS[i];
     const ss = state.skills[def.id];
@@ -2771,26 +2540,14 @@ function updateHudDirty() {
 
     const isEmpty = ss.count <= 0;
     const isTarg = state.activeTargetSkill === def.id;
-    if (entry.lastEmpty !== isEmpty) {
-      entry.lastEmpty = isEmpty;
-      entry.btn.classList.toggle('empty', isEmpty);
-    }
-    if (entry.lastTargeting !== isTarg) {
-      entry.lastTargeting = isTarg;
-      entry.btn.classList.toggle('targeting', isTarg);
-    }
+    if (entry.lastEmpty !== isEmpty) { entry.lastEmpty = isEmpty; entry.btn.classList.toggle('empty', isEmpty); }
+    if (entry.lastTargeting !== isTarg) { entry.lastTargeting = isTarg; entry.btn.classList.toggle('targeting', isTarg); }
 
     const badgeText = ss.cd > 0 ? `${ss.cd.toFixed(0)}s` : ss.count > 0 ? `${ss.count}` : '+';
-    if (entry.lastBadge !== badgeText) {
-      entry.lastBadge = badgeText;
-      entry.badge.textContent = badgeText;
-    }
+    if (entry.lastBadge !== badgeText) { entry.lastBadge = badgeText; entry.badge.textContent = badgeText; }
 
     const pct = ss.cd > 0 ? Math.round((ss.cd / def.cooldown) * 100) : 0;
-    if (entry.lastPct !== pct) {
-      entry.lastPct = pct;
-      entry.fill.style.height = `${pct}%`;
-    }
+    if (entry.lastPct !== pct) { entry.lastPct = pct; entry.fill.style.height = `${pct}%`; }
   }
 }
 
@@ -2828,16 +2585,10 @@ function renderShopBody() {
       card.className = `shop-card${isCurrent ? ' owned-current' : ''}${lockedFuture ? ' dimmed' : ''}`;
 
       let btnHtml = '';
-      if (isCurrent) {
-        btnHtml = `<button class="buy-btn equipped" disabled><span class="ico">${ICONS.check}</span><span>目前要塞</span></button>`;
-      } else if (isOwned) {
-        btnHtml = `<button class="buy-btn" disabled><span class="ico">${ICONS.check}</span><span>已超越</span></button>`;
-      } else if (isNext) {
-        btnHtml = `<button class="buy-btn" ${state.coins >= tier.cost ? '' : 'disabled'} data-buy-tower="${tier.id}">
-          <span class="ico">${ICONS.upgrade}</span><span>升級加固 · ${formatCompact(tier.cost)}G</span></button>`;
-      } else {
-        btnHtml = `<button class="buy-btn" disabled><span class="ico">${ICONS.lock}</span><span>需先升前一階 · ${formatCompact(tier.cost)}G</span></button>`;
-      }
+      if (isCurrent) btnHtml = `<button class="buy-btn equipped" disabled><span class="ico">${ICONS.check}</span><span>目前要塞</span></button>`;
+      else if (isOwned) btnHtml = `<button class="buy-btn" disabled><span class="ico">${ICONS.check}</span><span>已超越</span></button>`;
+      else if (isNext) btnHtml = `<button class="buy-btn" ${state.coins >= tier.cost ? '' : 'disabled'} data-buy-tower="${tier.id}"><span class="ico">${ICONS.upgrade}</span><span>升級加固 · ${formatCompact(tier.cost)}G</span></button>`;
+      else btnHtml = `<button class="buy-btn" disabled><span class="ico">${ICONS.lock}</span><span>需先升前一階 · ${formatCompact(tier.cost)}G</span></button>`;
 
       card.innerHTML = `
         <div class="card-top">
@@ -2846,7 +2597,7 @@ function renderShopBody() {
         </div>
         <p class="card-desc">${tier.desc}</p>
         <div class="card-stats">
-          <span class="card-stat-chip">耐久 ${formatCompact(tier.maxHp)}</span>
+          <span class="card-stat-chip">總結構 ${formatCompact(tier.maxHp)}</span>
           <span class="card-stat-chip">護甲 +${tier.armor}</span>
         </div>
         ${btnHtml}
@@ -2860,16 +2611,10 @@ function renderShopBody() {
         const tier = TOWER_TIERS[nextId];
         if (!tier || state.towerTier + 1 !== nextId || state.coins < tier.cost) return;
         state.coins -= tier.cost;
-        const hpGain = tier.maxHp - state.towerMaxHp;
-        state.towerTier = nextId;
-        state.towerMaxHp = tier.maxHp;
-        state.towerArmor = tier.armor;
-        state.towerHp = Math.min(state.towerMaxHp, state.towerHp + hpGain + Math.round(tier.maxHp * 0.28));
-        state.towerDents = [];
-        state.towerCracks = [];
+        upgradeCastleStructure(state, nextId);
         sound.playBuy();
         spawnParticles(L.towerX, L.towerTopY + 60, 22, { color: '#ffe066', speed: 175, life: 0.72 });
-        addPopup(L.towerX, L.towerTopY - 30, `加固完成：${tier.name}`, '#ffe066', 16);
+        addPopup(L.towerX, L.towerTopY - 30, `要塞升級：${tier.name}`, '#ffe066', 16);
         renderShopBody();
         updateHudDirty();
       });
@@ -2880,16 +2625,10 @@ function renderShopBody() {
       const equipped = state.launcher === def.id;
       const card = document.createElement('div');
       card.className = `shop-card${equipped ? ' owned-current' : ''}`;
-
       let btnHtml = '';
-      if (equipped) {
-        btnHtml = `<button class="buy-btn equipped" disabled><span class="ico">${ICONS.check}</span><span>目前裝備中</span></button>`;
-      } else if (unlocked) {
-        btnHtml = `<button class="buy-btn" data-equip-launcher="${def.id}"><span class="ico">${ICONS.play}</span><span>切換裝備</span></button>`;
-      } else {
-        btnHtml = `<button class="buy-btn" ${state.coins >= def.cost ? '' : 'disabled'} data-buy-launcher="${def.id}">
-          <span class="ico">${ICONS.coin}</span><span>購買並裝備 · ${formatCompact(def.cost)}G</span></button>`;
-      }
+      if (equipped) btnHtml = `<button class="buy-btn equipped" disabled><span class="ico">${ICONS.check}</span><span>目前裝備中</span></button>`;
+      else if (unlocked) btnHtml = `<button class="buy-btn" data-equip-launcher="${def.id}"><span class="ico">${ICONS.play}</span><span>切換裝備</span></button>`;
+      else btnHtml = `<button class="buy-btn" ${state.coins >= def.cost ? '' : 'disabled'} data-buy-launcher="${def.id}"><span class="ico">${ICONS.coin}</span><span>購買並裝備 · ${formatCompact(def.cost)}G</span></button>`;
 
       card.innerHTML = `
         <div class="card-top">
@@ -2937,12 +2676,9 @@ function renderShopBody() {
       const dmgNow = getProjectileDamage(def, ps.level);
       const card = document.createElement('div');
       card.className = `shop-card${state.selectedProj === def.id ? ' owned-current' : ''}`;
-
       const btnHtml = !ps.unlocked
-        ? `<button class="buy-btn" ${state.coins >= def.unlockCost ? '' : 'disabled'} data-unlock-proj="${def.id}">
-            <span class="ico">${ICONS.coin}</span><span>解鎖彈藥 · ${formatCompact(def.unlockCost)}G</span></button>`
-        : `<button class="buy-btn" ${state.coins >= upgCost ? '' : 'disabled'} data-upg-proj="${def.id}">
-            <span class="ico">${ICONS.upgrade}</span><span>強化 Lv.${ps.level + 1} · ${formatCompact(upgCost)}G</span></button>`;
+        ? `<button class="buy-btn" ${state.coins >= def.unlockCost ? '' : 'disabled'} data-unlock-proj="${def.id}"><span class="ico">${ICONS.coin}</span><span>解鎖彈藥 · ${formatCompact(def.unlockCost)}G</span></button>`
+        : `<button class="buy-btn" ${state.coins >= upgCost ? '' : 'disabled'} data-upg-proj="${def.id}"><span class="ico">${ICONS.upgrade}</span><span>強化 Lv.${ps.level + 1} · ${formatCompact(upgCost)}G</span></button>`;
 
       card.innerHTML = `
         <div class="card-top">
@@ -2952,7 +2688,7 @@ function renderShopBody() {
         <p class="card-desc">${def.desc}</p>
         <div class="card-stats">
           <span class="card-stat-chip">威力 ${formatCompact(dmgNow)}</span>
-          <span class="card-stat-chip">充能 ${getEffectiveReload(def).toFixed(2)}s</span>
+          <span class="card-stat-chip">穿甲 ${Math.round((def.armorPen || 0) * 100)}%</span>
         </div>
         ${btnHtml}
       `;
@@ -3010,7 +2746,6 @@ function renderShopBody() {
       `;
       dom.shopBody.appendChild(card);
     });
-
     dom.shopBody.querySelectorAll('[data-buy-skill]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.buySkill;
@@ -3032,9 +2767,7 @@ function renderShopBody() {
       card.className = `shop-card${lv > 0 ? ' owned-current' : ''}`;
       const btnHtml = lv >= def.maxLv
         ? `<button class="buy-btn equipped" disabled><span class="ico">${ICONS.check}</span><span>已達滿級</span></button>`
-        : `<button class="buy-btn" ${state.coins >= cost ? '' : 'disabled'} data-buy-addon="${def.id}">
-            <span class="ico">${ICONS.upgrade}</span><span>${lv === 0 ? '安裝掛件' : `升級 Lv.${lv + 1}`} · ${formatCompact(cost)}G</span></button>`;
-
+        : `<button class="buy-btn" ${state.coins >= cost ? '' : 'disabled'} data-buy-addon="${def.id}"><span class="ico">${ICONS.upgrade}</span><span>${lv === 0 ? '安裝掛件' : `升級 Lv.${lv + 1}`} · ${formatCompact(cost)}G</span></button>`;
       card.innerHTML = `
         <div class="card-top">
           <div class="card-icon"><span class="ico">${ICONS[def.icon]}</span></div>
@@ -3045,7 +2778,6 @@ function renderShopBody() {
       `;
       dom.shopBody.appendChild(card);
     });
-
     dom.shopBody.querySelectorAll('[data-buy-addon]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.buyAddon;
@@ -3069,9 +2801,7 @@ function renderShopBody() {
       card.className = `shop-card${lv > 0 ? ' owned-current' : ''}`;
       const btnHtml = lv >= def.maxLv
         ? `<button class="buy-btn equipped" disabled><span class="ico">${ICONS.check}</span><span>已達滿級</span></button>`
-        : `<button class="buy-btn" ${state.coins >= cost ? '' : 'disabled'} data-buy-forge="${def.id}">
-            <span class="ico">${ICONS.upgrade}</span><span>鍛造 Lv.${lv + 1} · ${formatCompact(cost)}G</span></button>`;
-
+        : `<button class="buy-btn" ${state.coins >= cost ? '' : 'disabled'} data-buy-forge="${def.id}"><span class="ico">${ICONS.upgrade}</span><span>鍛造 Lv.${lv + 1} · ${formatCompact(cost)}G</span></button>`;
       card.innerHTML = `
         <div class="card-top">
           <div class="card-icon"><span class="ico">${ICONS[def.icon]}</span></div>
@@ -3082,7 +2812,6 @@ function renderShopBody() {
       `;
       dom.shopBody.appendChild(card);
     });
-
     dom.shopBody.querySelectorAll('[data-buy-forge]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.buyForge;
@@ -3102,7 +2831,7 @@ function renderShopBody() {
 }
 
 // ============================================================
-// GLOBAL LEADERBOARD (CLOUDFLARE WORKER + KV)
+// GLOBAL LEADERBOARD
 // ============================================================
 async function openLeaderboard() {
   state.lbOpen = true;
@@ -3116,12 +2845,10 @@ async function openLeaderboard() {
     dom.lbBody.innerHTML = '<p class="lb-empty">暫時無法連線至排行榜伺服器</p>';
   }
 }
-
 function closeLeaderboard() {
   state.lbOpen = false;
   dom.leaderboardModal.classList.add('hidden');
 }
-
 function renderLeaderboardRows(scores) {
   if (!scores.length) {
     dom.lbBody.innerHTML = '<p class="lb-empty">尚無紀錄，成為第一位登榜的守衛者！</p>';
@@ -3142,7 +2869,6 @@ function renderLeaderboardRows(scores) {
     dom.lbBody.appendChild(row);
   });
 }
-
 async function submitLeaderboardScore() {
   if (state.scoreSubmitted) return;
   const name = dom.playerNameInput.value.trim() || '無名守衛';
@@ -3150,7 +2876,6 @@ async function submitLeaderboardScore() {
   dom.submitScoreBtn.disabled = true;
   dom.submitStatus.textContent = '上傳中...';
   dom.submitStatus.classList.remove('hidden');
-
   try {
     const res = await fetch(`${API_BASE}/api/leaderboard`, {
       method: 'POST',
@@ -3274,18 +2999,15 @@ function togglePause() {
   dom.pauseModal.classList.toggle('hidden', !state.paused);
   dom.pauseBtn.querySelector('.ico').innerHTML = state.paused ? ICONS.play : ICONS.pause;
 }
-
 function toggleSpeed() {
   state.gameSpeed = state.gameSpeed === 1 ? 2 : state.gameSpeed === 2 ? 3 : 1;
   saveProgress();
   updateHudDirty();
 }
-
 function toggleSound() {
   const muted = sound.toggleMute();
   dom.soundBtn.querySelector('.ico').innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
 }
-
 function restartGame() {
   clearProgress();
   Object.keys(hudCache).forEach((k) => delete hudCache[k]);
@@ -3329,7 +3051,7 @@ dom.speedBtn.addEventListener('click', toggleSpeed);
 dom.cancelTargetBtn.addEventListener('click', cancelSkillTargeting);
 
 // ============================================================
-// BOOTSTRAP & 60FPS MAIN LOOP
+// BOOTSTRAP & MAIN LOOP
 // ============================================================
 hydrateStaticIcons();
 resizeCanvas();
@@ -3350,7 +3072,6 @@ function loop(ts) {
   try {
     const steps = state ? state.gameSpeed : 1;
     for (let s = 0; s < steps; s++) update(dt);
-    // Render & dirty-checked HUD update happen ONCE per visual frame (even at 3x speed!)
     render();
     updateHudDirty();
   } catch (err) {

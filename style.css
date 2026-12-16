@@ -318,6 +318,23 @@ html, body, #app {
   color: #701008;
   animation: pulseWarn 0.9s infinite alternate;
 }
+.sec-stack {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 2px;
+}
+.sec-bar {
+  width: 13px;
+  height: 3.5px;
+  border-radius: 2px;
+  border: 0.7px solid rgba(35, 22, 10, 0.55);
+  transition: background-color 0.2s ease;
+}
+.sec-bar.ok { background: #58c93a; }
+.sec-bar.warn { background: #f5b324; }
+.sec-bar.crit { background: #e83b2a; }
+.sec-bar.burn { background: #ff6b1a; box-shadow: 0 0 4px #ff6b1a; }
 @keyframes pulseWarn {
   from { transform: scale(1); }
   to { transform: scale(1.04); }

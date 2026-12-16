@@ -217,58 +217,119 @@ export const LAUNCHER_DEFS = [
 ];
 
 // ============================================================
-// PROJECTILES (8 Distinct Tactical Ammo Types)
+// CASTLE 3-SECTION STRUCTURAL ARCHITECTURE & MATERIAL METADATA
+// ============================================================
+export const CASTLE_SECTIONS = [
+  { id: 'base', name: '地基城門', yStart: 0.66, yEnd: 1.0, hpShare: 0.38, armorMult: 1.25, loadBearing: true },
+  { id: 'mid', name: '中段城牆', yStart: 0.30, yEnd: 0.66, hpShare: 0.34, armorMult: 1.0, loadBearing: true },
+  { id: 'parapet', name: '頂層堞口', yStart: 0.0, yEnd: 0.30, hpShare: 0.28, armorMult: 0.85, loadBearing: false },
+];
+
+export function getTowerFireResist(tierId) {
+  if (tierId === 0) return 0.0;   // Wood burns easily
+  if (tierId === 1) return 0.15;  // Reinforced oak
+  if (tierId === 2) return 0.35;  // Hybrid stone base
+  if (tierId <= 4) return 0.65;   // Granite / Brick
+  return Math.min(0.88, 0.72 + (tierId - 5) * 0.02); // Iron / Steel / Royal
+}
+
+// ============================================================
+// PROJECTILES (8 Tactical Ammo Types with Real Physics Specs!)
 // ============================================================
 export const PROJECTILE_DEFS = [
   {
     id: 'stone', name: '巨石', short: '巨石', icon: 'proj_stone', key: '1',
     unlockCost: 0, upgradeBase: 75, reload: 0.55, maxCharges: 2,
     damage: 28, radius: 11, infinite: true,
-    desc: '無限基礎巨石。命中船隻可依角度碎裂飛濺、於甲板滾壓海盜，或重擊砸穿船底。',
+    mass: 1.25, drag: 0.00018, restitution: 0.44, dmgType: 'blunt', armorPen: 0.12, canSkip: true,
+    desc: '無限重質巨石。依撞擊動能與入射角觸發破甲重擊、斜角反彈滾壓甲板或水面打水漂。',
   },
   {
     id: 'triple', name: '散射三石', short: '三石', icon: 'proj_triple', key: '2',
     unlockCost: 95, upgradeBase: 115, reload: 0.95, maxCharges: 2,
     damage: 19, radius: 8.5,
-    desc: '單次拋出 3 顆散射石塊，專克高空熱氣球與密集海盜船員。',
+    mass: 0.78, drag: 0.00024, restitution: 0.52, dmgType: 'blunt', armorPen: 0.08, canSkip: true,
+    desc: '單次拋出 3 顆輕盈散射石塊，高彈跳性，專克高空熱氣球與甲板船員。',
   },
   {
     id: 'bomb', name: '黑火藥炸彈', short: '炸彈', icon: 'proj_bomb', key: '3',
     unlockCost: 180, upgradeBase: 145, reload: 1.35, maxCharges: 2,
-    damage: 62, aoe: 118, radius: 13,
-    desc: '點燃引信的海盜黑火藥炸彈，落地或命中引爆大範圍衝擊波與破甲傷害。',
+    damage: 64, aoe: 122, radius: 13,
+    mass: 1.45, drag: 0.00022, restitution: 0.15, dmgType: 'explosive', armorPen: 0.72, canSkip: false,
+    desc: '重型黑火藥炸彈，命中引爆強大衝擊波、破甲震飛敵艦並可打斷周圍敵軍蓄力。',
   },
   {
     id: 'spike', name: '破甲鐵刺球', short: '刺球', icon: 'proj_spike', key: '4',
     unlockCost: 250, upgradeBase: 170, reload: 1.1, maxCharges: 2,
-    damage: 48, pierce: 3, radius: 12.5,
-    desc: '重型鑄鐵釘球，徹底粉碎敵艦鐵盾罩並貫穿船底引發斷裂沉船。',
+    damage: 50, pierce: 3, radius: 12.5,
+    mass: 1.85, drag: 0.00012, restitution: 0.12, dmgType: 'pierce', armorPen: 0.92, canSkip: false,
+    desc: '超高動能鑄鐵釘球，無視絕大多數護甲並粉碎鐵盾罩，極易貫穿船底引發進水斷裂。',
   },
   {
     id: 'fire', name: '希臘烈焰罐', short: '火罐', icon: 'proj_fire', key: '5',
     unlockCost: 330, upgradeBase: 195, reload: 1.25, maxCharges: 2,
-    damage: 42, aoe: 98, burnDps: 18, burnDur: 4.8, radius: 12,
-    desc: '裝滿燃燒油的陶罐，濺射點燃木船、帆布與熱氣球造成劇烈灼燒。',
+    damage: 42, aoe: 102, burnDps: 20, burnDur: 5.0, radius: 12,
+    mass: 1.0, drag: 0.00026, restitution: 0.05, dmgType: 'fire', armorPen: 0.45, canSkip: false,
+    desc: '烈焰燃燒陶罐，對木造船體、船帆與熱氣球造成 1.6×–2.0× 劇烈燃燒與引爆火藥桶效果。',
   },
   {
     id: 'chain', name: '雙球鎖鏈彈', short: '鎖鏈', icon: 'proj_chain', key: '6',
     unlockCost: 420, upgradeBase: 225, reload: 1.2, maxCharges: 2,
-    damage: 38, pierce: 4, radius: 22,
-    desc: '高速旋轉雙鐵球鎖鏈，專扯船帆、斬斷桅杆與橫掃空中氣球艇。',
+    damage: 40, pierce: 4, radius: 22,
+    mass: 1.5, drag: 0.00028, restitution: 0.2, dmgType: 'slash', armorPen: 0.35, canSkip: false,
+    desc: '旋轉雙鐵球鎖鏈，對帆布船帆與麻布氣球造成 2.2× 撕裂傷害並橫掃甲板海盜。',
   },
   {
     id: 'cluster', name: '分裂母子彈', short: '集束', icon: 'proj_cluster', key: '7',
     unlockCost: 520, upgradeBase: 260, reload: 1.55, maxCharges: 2,
-    damage: 34, aoe: 76, radius: 13.5,
-    desc: '飛越頂點下落時於半空炸開成 5 顆小炸彈，覆蓋整片海面艦隊。',
+    damage: 36, aoe: 80, radius: 13.5,
+    mass: 1.4, drag: 0.00022, restitution: 0.1, dmgType: 'explosive', armorPen: 0.65, canSkip: false,
+    desc: '越過彈道頂點下落時分裂為 5 顆高爆子彈，覆蓋整片海灣艦隊。',
   },
   {
     id: 'frost', name: '寒冰晶石', short: '冰石', icon: 'proj_frost', key: '8',
     unlockCost: 620, upgradeBase: 290, reload: 1.45, maxCharges: 2,
-    damage: 44, aoe: 122, freezeDur: 4.5, radius: 13,
-    desc: '極寒晶石，命中冰封範圍內所有海盜船與飛艇 4.5 秒，強制中斷開火！',
+    damage: 44, aoe: 126, freezeDur: 4.6, radius: 13,
+    mass: 1.35, drag: 0.0002, restitution: 0.25, dmgType: 'frost', armorPen: 0.5, canSkip: false,
+    desc: '極寒晶石，命中冰封範圍敵艦與飛艇 4.6 秒並立刻打斷所有蓄力與搶修。',
   },
 ];
+
+// ============================================================
+// ENEMY PROJECTILE DAMAGE PROFILES (Distinct Castle Interactions!)
+// ============================================================
+export const ENEMY_PROJ_PROFILES = {
+  arrow: {
+    dmgType: 'pierce', mass: 0.22, drag: 0.00032, gravity: 340, radius: 5,
+    craterScale: 0.08, shockSpread: 0.0, woodMult: 1.0, stoneMult: 0.48,
+    burnDur: 0, burnDps: 0, staggerSec: 0.35, targetPref: 'parapet',
+  },
+  cannonball: {
+    dmgType: 'blunt', mass: 1.35, drag: 0.00016, gravity: 520, radius: 8,
+    craterScale: 1.15, shockSpread: 0.12, woodMult: 1.1, stoneMult: 0.95,
+    burnDur: 0, burnDps: 0, staggerSec: 0.0, targetPref: 'weakest',
+  },
+  boulder: {
+    dmgType: 'blunt', mass: 2.1, drag: 0.00014, gravity: 560, radius: 10,
+    craterScale: 1.45, shockSpread: 0.32, woodMult: 1.2, stoneMult: 1.15,
+    burnDur: 0, burnDps: 0, staggerSec: 0.25, targetPref: 'parapet',
+  },
+  firebomb: {
+    dmgType: 'fire', mass: 1.2, drag: 0.00022, gravity: 640, radius: 9,
+    craterScale: 0.65, shockSpread: 0.18, woodMult: 1.45, stoneMult: 0.72,
+    burnDur: 5.5, burnDps: 0.32, staggerSec: 0.0, targetPref: 'mid',
+  },
+  airbomb: {
+    dmgType: 'explosive', mass: 1.5, drag: 0.00024, gravity: 470, radius: 9.5,
+    craterScale: 1.35, shockSpread: 0.36, woodMult: 1.25, stoneMult: 1.0,
+    burnDur: 2.5, burnDps: 0.18, staggerSec: 0.3, targetPref: 'parapet',
+  },
+  ram: {
+    dmgType: 'explosive', mass: 3.5, drag: 0, gravity: 0, radius: 24,
+    craterScale: 1.8, shockSpread: 0.35, woodMult: 1.35, stoneMult: 1.0,
+    burnDur: 4.5, burnDps: 0.28, staggerSec: 0.0, targetPref: 'base',
+  },
+};
 
 // ============================================================
 // SKILLS (8 Active Battlefield Abilities)
@@ -277,7 +338,7 @@ export const SKILL_DEFS = [
   {
     id: 'repair', name: '緊急修繕', short: '修塔', icon: 'skill_repair',
     cost: 65, cooldown: 5, targeted: false,
-    desc: '即刻修補塔身裂縫與砲痕，恢復 35% 最大結構強度。',
+    desc: '優先修補最受創城牆段、撲滅城火、填補砲坑並校正塔身傾斜（恢復 38% 總結構）。',
   },
   {
     id: 'arrows', name: '箭雨齊射', short: '箭雨', icon: 'skill_arrows',
@@ -287,7 +348,7 @@ export const SKILL_DEFS = [
   {
     id: 'shield', name: '聖光護盾', short: '護盾', icon: 'skill_shield',
     cost: 110, cooldown: 9, targeted: false,
-    desc: '展開 5.5 秒無敵防護罩，彈開所有來襲砲彈、箭矢與撞擊。',
+    desc: '展開 5.5 秒無敵防護罩，真實物理彈開一切砲火、箭矢與撞擊。',
   },
   {
     id: 'meteor', name: '烈焰火雨', short: '火雨', icon: 'skill_meteor',
@@ -297,12 +358,12 @@ export const SKILL_DEFS = [
   {
     id: 'mine', name: '漂浮水雷', short: '水雷', icon: 'skill_mine',
     cost: 75, cooldown: 2.5, targeted: true, targetType: 'sea',
-    desc: '於海面投放刺球水雷，敵船觸碰立即自船底炸裂。',
+    desc: '於海面投放刺球水雷，敵船觸碰立即自船底炸裂引發劇烈進水。',
   },
   {
     id: 'wave', name: '海嘯巨浪', short: '巨浪', icon: 'skill_wave',
     cost: 135, cooldown: 10, targeted: false,
-    desc: '自崖岸掀起滔天碧浪向右橫掃，大幅擊退海艦並掃落空中砲彈。',
+    desc: '自崖岸掀起滔天碧浪向右橫掃，強力衝退敵艦、打斷蓄力並清空砲彈。',
   },
   {
     id: 'lightning', name: '天譴落雷', short: '落雷', icon: 'skill_lightning',
@@ -338,7 +399,7 @@ export const ADDON_DEFS = [
   {
     id: 'repairbot', name: '駐塔木匠隊', icon: 'addon_repairbot',
     baseCost: 165, maxLv: 15,
-    desc: '持續依最大強度比例修復塔身裂縫與砲痕，高階城堡同樣受惠。',
+    desc: '持續搶修受創最重城牆段、協助撲滅城火並穩定高塔重心。',
   },
   {
     id: 'mortar', name: '崖岸迫擊砲', icon: 'addon_mortar',
@@ -374,7 +435,7 @@ export const FORGE_DEFS = [
   {
     id: 'plating', name: '厚重防砲板', icon: 'forge_plating',
     baseCost: 145, maxLv: 25,
-    desc: '強化城牆結構吸能，每級令高塔有效耐久提升 +14%。',
+    desc: '強化三段城牆抗震吸能，每級令高塔有效耐久提升 +14% 並減少凹陷傾角。',
   },
 ];
 
@@ -409,56 +470,49 @@ export const WEATHER_STATES = [
 ];
 
 // ============================================================
-// REDESIGNED PIRATE ENEMY ROSTER (Sea + Air, Multi-Part Mechanics)
-// Inspired directly by The Catapult: Clash with Pirates!
+// REDESIGNED PIRATE ENEMY ROSTER (Mass, Role Range Bands, Multi-Part)
 // ============================================================
 export const ENEMY_TYPES = {
-  // 1. Fast light pirate skiff with archer
   skiff: {
-    name: '海盜輕帆舟', minDay: 1, weight: 3.2,
+    name: '海盜輕帆舟', minDay: 1, weight: 3.2, rangeBand: 'mid', mass: 1.0,
     hp: 34, armor: 0, speed: 68, damage: 9, attackCd: 3.8,
     width: 82, height: 24, bounty: 16, air: false, wood: true,
     hasSail: true, sailHp: 18,
     crewSlots: [
-      { ox: 10, oy: -22, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.4 },
+      { ox: 10, oy: -22, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.5 },
     ],
     weapons: [],
   },
 
-  // 2. Classic Pirate Gunboat (matches screenshot bottom-right boat!)
-  // Bow cannon + purple bandana gunner + stern platform red/black bandana crossbowman!
   gunboat: {
-    name: '海盜砲艇', minDay: 1, weight: 2.9,
+    name: '海盜砲艇', minDay: 1, weight: 2.9, rangeBand: 'mid', mass: 1.5,
     hp: 58, armor: 1, speed: 52, damage: 13, attackCd: 4.2,
     width: 104, height: 28, bounty: 26, air: false, wood: true,
     hasSail: true, sailHp: 26,
     crewSlots: [
       { ox: -12, oy: -22, role: 'gunner', bandana: '#9c27b0', weaponIdx: 0 },
-      { ox: 34, oy: -34, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.6 },
+      { ox: 34, oy: -34, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.7 },
     ],
     weapons: [
-      { type: 'cannon', ox: -30, oy: -22, hp: 32, cd: 4.5, projType: 'cannonball', dmgMult: 1.0 },
+      { type: 'cannon', ox: -30, oy: -22, hp: 32, cd: 4.6, projType: 'cannonball', dmgMult: 1.0 },
     ],
   },
 
-  // 3. Pirate Balloon Gondola (matches screenshot top-center airship!)
-  // Stitched brown burlap balloon + chain-hung boat gondola + bow iron cannon + stickman archer!
   balloon: {
-    name: '海盜熱氣球艇', minDay: 2, weight: 2.4,
+    name: '海盜熱氣球艇', minDay: 2, weight: 2.4, rangeBand: 'skyMid', mass: 1.1,
     hp: 62, armor: 0, speed: 46, damage: 14, attackCd: 4.0,
     width: 108, height: 92, bounty: 38, air: true, wood: true,
     hasBalloon: true, balloonHp: 28, balloonOy: -46, balloonRx: 44, balloonRy: 26,
     crewSlots: [
-      { ox: 2, oy: 4, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.4, weaponIdx: 0 },
+      { ox: 2, oy: 4, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.5, weaponIdx: 0 },
     ],
     weapons: [
-      { type: 'cannon', ox: -38, oy: 12, hp: 30, cd: 4.8, projType: 'cannonball', dmgMult: 1.05 },
+      { type: 'cannon', ox: -38, oy: 12, hp: 30, cd: 4.9, projType: 'cannonball', dmgMult: 1.05 },
     ],
   },
 
-  // 4. Burning Powder Keg Fireship (high-speed suicide/chain-explosion boat!)
   fireship: {
-    name: '烈焰火藥舟', minDay: 2, weight: 1.7,
+    name: '烈焰火藥舟', minDay: 2, weight: 1.7, rangeBand: 'rush', mass: 1.1,
     hp: 30, armor: 0, speed: 92, damage: 34, attackCd: 99,
     width: 84, height: 24, bounty: 30, air: false, wood: true,
     kamikaze: true, explosive: true, kegOx: -10, kegOy: -24,
@@ -468,25 +522,23 @@ export const ENEMY_TYPES = {
     weapons: [],
   },
 
-  // 5. Pirate Siege Catapult Barge (working onboard enemy catapult!)
   catapultShip: {
-    name: '海盜投石船', minDay: 3, weight: 2.0,
+    name: '海盜投石船', minDay: 3, weight: 2.0, rangeBand: 'back', mass: 2.3,
     hp: 96, armor: 3, speed: 38, damage: 20, attackCd: 4.8,
     width: 122, height: 32, bounty: 48, air: false, wood: true,
     hasSail: false,
     crewSlots: [
       { ox: 26, oy: -32, role: 'catapultOp', bandana: '#fdd835', weaponIdx: 0 },
-      { ox: -34, oy: -30, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 4.2 },
+      { ox: -34, oy: -30, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 4.3 },
     ],
     weapons: [
-      { type: 'catapult', ox: -4, oy: -30, hp: 46, cd: 4.9, projType: 'boulder', dmgMult: 1.15 },
+      { type: 'catapult', ox: -4, oy: -30, hp: 46, cd: 5.0, projType: 'boulder', dmgMult: 1.15 },
     ],
   },
 
-  // 6. Pirate Bomber Dirigible (flies closer & drops lit bombs!)
   bomberBalloon: {
-    name: '轟炸飛艇', minDay: 3, weight: 1.7,
-    hp: 84, armor: 1, speed: 56, damage: 19, attackCd: 4.2,
+    name: '轟炸飛艇', minDay: 3, weight: 1.7, rangeBand: 'skyPass', mass: 1.4,
+    hp: 84, armor: 1, speed: 58, damage: 19, attackCd: 4.2,
     width: 124, height: 84, bounty: 54, air: true, wood: true,
     hasBalloon: true, balloonHp: 38, balloonOy: -36, balloonRx: 56, balloonRy: 24,
     bomberRun: true,
@@ -494,35 +546,33 @@ export const ENEMY_TYPES = {
       { ox: -6, oy: 12, role: 'bomber', bandana: '#1e88e5', weaponIdx: 0 },
     ],
     weapons: [
-      { type: 'bombBay', ox: -16, oy: 18, hp: 38, cd: 4.0, projType: 'airbomb', dmgMult: 1.1 },
+      { type: 'bombBay', ox: -16, oy: 18, hp: 38, cd: 3.6, projType: 'airbomb', dmgMult: 1.1 },
     ],
   },
 
-  // 7. Iron-Shield Warship (armored canopy deflects flat shots until broken!)
   shieldGalley: {
-    name: '鐵盾裝甲艦', minDay: 4, weight: 1.8,
-    hp: 128, armor: 6, speed: 42, damage: 17, attackCd: 4.4,
+    name: '鐵盾裝甲艦', minDay: 4, weight: 1.8, rangeBand: 'front', mass: 2.8,
+    hp: 128, armor: 7, speed: 42, damage: 17, attackCd: 4.4,
     width: 120, height: 34, bounty: 58, air: false, wood: false,
     hasShield: true, shieldHp: 64,
     crewSlots: [
       { ox: -12, oy: -32, role: 'gunner', bandana: '#9c27b0', weaponIdx: 0 },
-      { ox: 28, oy: -34, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.9 },
+      { ox: 28, oy: -34, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 4.0 },
     ],
     weapons: [
-      { type: 'cannon', ox: -36, oy: -32, hp: 52, cd: 4.4, projType: 'cannonball', dmgMult: 1.05 },
+      { type: 'cannon', ox: -36, oy: -32, hp: 52, cd: 4.5, projType: 'cannonball', dmgMult: 1.05 },
     ],
   },
 
-  // 8. Twin-Deck Cannon Galleon (crow's nest sniper + twin cannons!)
   mortarGalleon: {
-    name: '雙層重砲艦', minDay: 4, weight: 1.8,
+    name: '雙層重砲艦', minDay: 4, weight: 1.8, rangeBand: 'back', mass: 3.0,
     hp: 138, armor: 4, speed: 35, damage: 18, attackCd: 4.5,
     width: 132, height: 38, bounty: 66, air: false, wood: true,
     hasSail: true, sailHp: 42,
     crewSlots: [
       { ox: -22, oy: -36, role: 'gunner', bandana: '#9c27b0', weaponIdx: 0 },
       { ox: 34, oy: -46, role: 'gunner', bandana: '#9c27b0', weaponIdx: 1 },
-      { ox: 2, oy: -94, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.5 },
+      { ox: 2, oy: -94, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.6 },
     ],
     weapons: [
       { type: 'cannon', ox: -44, oy: -36, hp: 46, cd: 4.6, projType: 'cannonball', dmgMult: 0.9 },
@@ -530,12 +580,11 @@ export const ENEMY_TYPES = {
     ],
   },
 
-  // 9. Pirate Mechanic Sloop (heals nearby ships until sunk!)
   repairBarge: {
-    name: '海盜修理工匠船', minDay: 5, weight: 1.3,
-    hp: 105, armor: 3, speed: 44, damage: 12, attackCd: 5.0,
+    name: '海盜修理工匠船', minDay: 5, weight: 1.3, rangeBand: 'support', mass: 1.9,
+    hp: 105, armor: 3, speed: 48, damage: 12, attackCd: 5.0,
     width: 112, height: 32, bounty: 64, air: false, wood: true,
-    healer: true, healCd: 4.5,
+    healer: true, healCd: 4.4,
     crewSlots: [
       { ox: -6, oy: -30, role: 'mechanic', bandana: '#fdd835', projType: null },
       { ox: 28, oy: -32, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 4.2 },
@@ -543,25 +592,23 @@ export const ENEMY_TYPES = {
     weapons: [],
   },
 
-  // 10. Corsair Troop Carrier (launches raider skiffs respecting enemy cap!)
   carrier: {
-    name: '海盜登陸母艦', minDay: 6, weight: 1.2,
+    name: '海盜登陸母艦', minDay: 6, weight: 1.2, rangeBand: 'back', mass: 3.8,
     hp: 185, armor: 6, speed: 30, damage: 17, attackCd: 4.8,
     width: 150, height: 40, bounty: 88, air: false, wood: true,
     carrier: true,
     crewSlots: [
       { ox: -40, oy: -42, role: 'gunner', bandana: '#9c27b0', weaponIdx: 0 },
-      { ox: 42, oy: -46, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.8 },
+      { ox: 42, oy: -46, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.9 },
     ],
     weapons: [
       { type: 'cannon', ox: -58, oy: -42, hp: 56, cd: 4.8, projType: 'cannonball', dmgMult: 1.0 },
     ],
   },
 
-  // 11. Steam Ironclad Mortar Ship (heavy armor + high-arc incendiary/rocket mortars!)
   ironclad: {
-    name: '蒸汽鐵甲迫擊艦', minDay: 7, weight: 1.35,
-    hp: 215, armor: 10, speed: 34, damage: 24, attackCd: 4.9,
+    name: '蒸汽鐵甲迫擊艦', minDay: 7, weight: 1.35, rangeBand: 'back', mass: 4.2,
+    hp: 215, armor: 11, speed: 34, damage: 24, attackCd: 4.9,
     width: 140, height: 38, bounty: 98, air: false, wood: false,
     hasShield: true, shieldHp: 85,
     crewSlots: [
@@ -569,14 +616,13 @@ export const ENEMY_TYPES = {
       { ox: 30, oy: -44, role: 'gunner', bandana: '#9c27b0', weaponIdx: 1 },
     ],
     weapons: [
-      { type: 'mortar', ox: -36, oy: -42, hp: 62, cd: 5.0, projType: 'firebomb', dmgMult: 1.15 },
-      { type: 'cannon', ox: 12, oy: -44, hp: 58, cd: 4.6, projType: 'cannonball', dmgMult: 0.9 },
+      { type: 'mortar', ox: -36, oy: -42, hp: 62, cd: 5.1, projType: 'firebomb', dmgMult: 1.15 },
+      { type: 'cannon', ox: 12, oy: -44, hp: 58, cd: 4.7, projType: 'cannonball', dmgMult: 0.9 },
     ],
   },
 
-  // 12. Mini Raider Boat (spawned by Carrier only)
   miniRaider: {
-    name: '海盜突擊小艇', minDay: 999, weight: 0,
+    name: '海盜突擊小艇', minDay: 999, weight: 0, rangeBand: 'front', mass: 0.75,
     hp: 26, armor: 0, speed: 78, damage: 9, attackCd: 4.0,
     width: 64, height: 20, bounty: 14, air: false, wood: true,
     crewSlots: [
@@ -585,20 +631,19 @@ export const ENEMY_TYPES = {
     weapons: [],
   },
 
-  // 13. BOSS: Pirate King Flagship (multi-weapon, multi-deck boss galleon!)
   dreadnought: {
-    name: '黑鬍子海盜旗艦', minDay: 5, weight: 0, boss: true,
-    hp: 360, armor: 9, speed: 24, damage: 24, attackCd: 4.2,
+    name: '黑鬍子海盜旗艦', minDay: 5, weight: 0, boss: true, rangeBand: 'back', mass: 6.5,
+    hp: 360, armor: 10, speed: 24, damage: 24, attackCd: 4.2,
     width: 186, height: 50, bounty: 185, air: false, wood: true,
     hasSail: true, sailHp: 90,
     crewSlots: [
       { ox: -54, oy: -54, role: 'gunner', bandana: '#9c27b0', weaponIdx: 0 },
       { ox: -6, oy: -44, role: 'gunner', bandana: '#ff7043', weaponIdx: 1 },
       { ox: 56, oy: -64, role: 'captain', bandana: '#fdd835', weaponIdx: 2 },
-      { ox: 10, oy: -116, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.2 },
+      { ox: 10, oy: -116, role: 'archer', bandana: '#e53935', projType: 'arrow', cd: 3.3 },
     ],
     weapons: [
-      { type: 'cannon', ox: -72, oy: -54, hp: 78, cd: 4.4, projType: 'cannonball', dmgMult: 0.9 },
+      { type: 'cannon', ox: -72, oy: -54, hp: 78, cd: 4.5, projType: 'cannonball', dmgMult: 0.9 },
       { type: 'mortar', ox: -22, oy: -44, hp: 78, cd: 5.4, projType: 'firebomb', dmgMult: 1.05 },
       { type: 'cannon', ox: 36, oy: -64, hp: 78, cd: 4.9, projType: 'cannonball', dmgMult: 0.9 },
     ],

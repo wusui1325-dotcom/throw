@@ -4,7 +4,8 @@
 // stickmen with colored bandanas, multi-part destructible vessels!
 // ============================================================
 
-import { TOWER_TIERS, SKILL_DEFS, getShipDeckY } from './config.js?v=4.0';
+import { TOWER_TIERS, SKILL_DEFS, CASTLE_SECTIONS, PROJECTILE_DEFS, getShipDeckY } from './config.js?v=5.0';
+import { predictTrajectoryPoints } from './physics.js?v=5.0';
 
 const INK = '#211c17';
 
@@ -43,39 +44,43 @@ export function drawCastleTower(ctx, L, state) {
       ctx.stroke();
     }
 
-    // Sharpened wooden defense spikes anchored firmly into the tower cliff base!
-    const spikes = [
-      [x + w - 4, baseY - 14, 0.36, 26],
-      [x + w + 2, baseY - 3, 0.58, 28],
-      [x + w + 10, baseY + 8, 0.78, 24],
-    ];
-    for (let i = 0; i < spikes.length; i++) {
-      const [sx, sy, ang, len] = spikes[i];
-      ctx.save();
-      ctx.translate(sx, sy);
-      ctx.rotate(-ang);
-      ctx.fillStyle = '#9e5d28';
-      ctx.strokeStyle = INK;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.moveTo(0, -5);
-      ctx.lineTo(len, -4);
-      ctx.lineTo(len + 12, 0);
-      ctx.lineTo(len, 4);
-      ctx.lineTo(0, 5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Pale whittled wooden tip
-      ctx.fillStyle = '#ebd0a2';
-      ctx.beginPath();
-      ctx.moveTo(len - 2, -4);
-      ctx.lineTo(len + 12, 0);
-      ctx.lineTo(len - 2, 4);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
+    // Sharpened wooden/iron-tipped defense spikes reflecting real stakesHp durability!
+    const stakeRatio = state.castle ? clamp(state.castle.stakesHp / Math.max(1, state.castle.stakesMaxHp), 0, 1) : 1;
+    if (stakeRatio > 0.08) {
+      const spikes = [
+        [x + w - 4, baseY - 14, 0.36, 26],
+        [x + w + 2, baseY - 3, 0.58, 28],
+        [x + w + 10, baseY + 8, 0.78, 24],
+      ];
+      const ironTip = state.towerTier >= 4;
+      for (let i = 0; i < spikes.length; i++) {
+        const [sx, sy, ang, baseLen] = spikes[i];
+        const len = baseLen * (0.45 + 0.55 * stakeRatio);
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(-ang);
+        ctx.fillStyle = '#9e5d28';
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(0, -5);
+        ctx.lineTo(len, -4);
+        ctx.lineTo(len + 12, 0);
+        ctx.lineTo(len, 4);
+        ctx.lineTo(0, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = ironTip ? '#cfd8e0' : '#ebd0a2';
+        ctx.beginPath();
+        ctx.moveTo(len - 2, -4);
+        ctx.lineTo(len + 12, 0);
+        ctx.lineTo(len - 2, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
@@ -97,9 +102,8 @@ export function drawCastleTower(ctx, L, state) {
     return;
   }
 
-  // Structural lean when critically damaged (pure visual health cue!)
-  const dmgRatio = 1 - clamp(state.towerHp / state.towerMaxHp, 0, 1);
-  const lean = dmgRatio > 0.55 ? (dmgRatio - 0.55) * 0.13 : 0;
+  // True physics-driven structural lean from castle craters & load-bearing damage!
+  const lean = state.castle ? (state.castle.leanAngle || 0) : 0;
 
   ctx.translate(L.towerX, baseY);
   ctx.rotate(lean);
@@ -128,16 +132,11 @@ export function drawCastleTower(ctx, L, state) {
   ctx.lineTo(x + w, baseY - 12);
   ctx.closePath();
 
-  // Fill with rich material gradient (horizontal sunlit left -> shadowed right)
+  // Fill with rich 3-stop sunlit directional lighting gradient (left sunlit -> right shaded!)
   const wallGrad = ctx.createLinearGradient(x, 0, x + w, 0);
-  if (state.towerFlash > 0) {
-    wallGrad.addColorStop(0, '#ff8578');
-    wallGrad.addColorStop(1, '#d9483b');
-  } else {
-    wallGrad.addColorStop(0, tier.primary);
-    wallGrad.addColorStop(0.68, tier.primary);
-    wallGrad.addColorStop(1, tier.secondary);
-  }
+  wallGrad.addColorStop(0, tier.primary);
+  wallGrad.addColorStop(0.62, tier.primary);
+  wallGrad.addColorStop(1, tier.secondary);
   ctx.fillStyle = wallGrad;
   ctx.fill();
 
@@ -297,6 +296,50 @@ export function drawCastleTower(ctx, L, state) {
     }
   }
 
+  // Directional Sunlight Highlight (left) & Ambient Shadow (under parapet & mid-ledge!)
+  ctx.fillStyle = 'rgba(255, 248, 218, 0.2)';
+  ctx.fillRect(x, topY, 13, h);
+  ctx.fillStyle = 'rgba(26, 14, 6, 0.28)';
+  ctx.fillRect(x, topY + 8, w, 9);
+  ctx.fillRect(x, midY + 9, w, 7);
+
+  // Per-Section Localized Hit Flash & Flickering Fire Flames!
+  if (state.castle) {
+    const t = state.elapsed;
+    for (let i = 0; i < CASTLE_SECTIONS.length; i++) {
+      const def = CASTLE_SECTIONS[i];
+      const sec = state.castle.sections[def.id];
+      const sy0 = topY + def.yStart * (h - 14);
+      const syH = (def.yEnd - def.yStart) * (h - 14);
+
+      if (sec.flash > 0) {
+        ctx.fillStyle = `rgba(255, 82, 68, ${Math.min(0.52, sec.flash * 2.1)})`;
+        ctx.fillRect(x, sy0, w, syH);
+      }
+      if (sec.burnTimer > 0) {
+        // Scorch glow & animated cartoon flame tongues on burning castle section!
+        ctx.fillStyle = 'rgba(32, 16, 8, 0.25)';
+        ctx.fillRect(x + w * 0.28, sy0, w * 0.72, syH);
+        for (let f = 0; f < 3; f++) {
+          const fx = x + w * (0.42 + f * 0.22);
+          const fy = sy0 + syH * 0.68;
+          const fh = 12 + Math.sin(t * 16 + f * 2.3 + i) * 4;
+          ctx.fillStyle = '#ff6b1a';
+          ctx.beginPath();
+          ctx.moveTo(fx - 7, fy);
+          ctx.quadraticCurveTo(fx - 2, fy - fh * 1.4, fx + 1, fy - fh * 1.7);
+          ctx.quadraticCurveTo(fx + 5, fy - fh * 1.1, fx + 7, fy);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#ffe047';
+          ctx.beginPath();
+          ctx.arc(fx, fy - 4, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
   ctx.restore(); // end interior clip
 
   // Bold outer cartoon ink outline of the dented tower wall
@@ -407,13 +450,29 @@ export function drawCastleTower(ctx, L, state) {
 // ============================================================
 export function drawCatapultAndDefender(ctx, L, state) {
   ctx.save();
+  // Keep catapult & stickman physically anchored to leaning parapet!
+  const lean = state.castle ? (state.castle.leanAngle || 0) : 0;
+  if (Math.abs(lean) > 0.0005) {
+    ctx.translate(L.towerX, L.towerBaseY);
+    ctx.rotate(lean);
+    ctx.translate(-L.towerX, -L.towerBaseY);
+  }
+
   const baseX = L.catapultX;
   const baseY = L.towerTopY - 4;
+  const staggered = state.castle && state.castle.defenderStagger > 0;
+
+  // Parapet contact shadow beneath defender & siege engine
+  ctx.fillStyle = 'rgba(20, 14, 8, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(baseX + 2, baseY + 1, 40, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   // Solid Black Stickman Defender (iconic The Catapult silhouette!)
   const sx = baseX - 30;
   const sy = baseY;
-  const pullLean = state.aiming ? -4.5 : state.catapultRecoil > 0 ? 3.5 : 0;
+  const wobble = staggered ? Math.sin(state.time * 24) * 3.5 : 0;
+  const pullLean = staggered ? -5 + wobble : (state.aiming ? -4.5 : state.catapultRecoil > 0 ? 3.5 : 0);
 
   ctx.strokeStyle = '#111111';
   ctx.fillStyle = '#111111';
@@ -434,27 +493,52 @@ export function drawCatapultAndDefender(ctx, L, state) {
   ctx.lineTo(sx + pullLean * 0.5, sy - 27);
   ctx.stroke();
 
-  // Arms reaching toward catapult crank/rope
+  // Arms reaching toward catapult crank/rope (or shielding head when staggered)
   ctx.lineWidth = 2.6;
   ctx.beginPath();
-  ctx.moveTo(sx + pullLean * 0.4, sy - 24);
-  ctx.lineTo(sx + 12 + pullLean * 0.3, sy - 18 + (state.aiming ? 3 : 0));
-  ctx.moveTo(sx + pullLean * 0.4, sy - 24);
-  ctx.lineTo(sx - 6 + pullLean * 0.6, sy - 16);
+  if (staggered) {
+    ctx.moveTo(sx + pullLean * 0.4, sy - 24);
+    ctx.lineTo(sx + pullLean * 0.6 + 8, sy - 33);
+    ctx.moveTo(sx + pullLean * 0.4, sy - 24);
+    ctx.lineTo(sx + pullLean * 0.6 - 7, sy - 31);
+  } else {
+    ctx.moveTo(sx + pullLean * 0.4, sy - 24);
+    ctx.lineTo(sx + 12 + pullLean * 0.3, sy - 18 + (state.aiming ? 3 : 0));
+    ctx.moveTo(sx + pullLean * 0.4, sy - 24);
+    ctx.lineTo(sx - 6 + pullLean * 0.6, sy - 16);
+  }
   ctx.stroke();
 
   // Head
+  const headX = sx + pullLean * 0.6;
+  const headY = sy - 33;
   ctx.beginPath();
-  ctx.arc(sx + pullLean * 0.6, sy - 33, 5.2, 0, Math.PI * 2);
+  ctx.arc(headX, headY, 5.2, 0, Math.PI * 2);
   ctx.fill();
+
+  // Dizzy orbiting stars when parapet hit staggers the defender
+  if (staggered) {
+    for (let s = 0; s < 3; s++) {
+      const a = state.time * 7 + s * (Math.PI * 2 / 3);
+      const ox = headX + Math.cos(a) * 11;
+      const oy = headY - 9 + Math.sin(a) * 3.5;
+      ctx.fillStyle = '#ffe082';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(ox, oy, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
 
   // Subtle blue/gold royal headband on upgraded towers
   if (state.towerTier >= 2) {
     ctx.strokeStyle = state.towerTier >= 9 ? '#ffd54f' : '#29b6f6';
     ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.moveTo(sx + pullLean * 0.6 - 5, sy - 35);
-    ctx.lineTo(sx + pullLean * 0.6 + 5, sy - 35);
+    ctx.moveTo(headX - 5, headY - 2);
+    ctx.lineTo(headX + 5, headY - 2);
     ctx.stroke();
   }
 
@@ -857,13 +941,14 @@ function drawDeckWeapon(ctx, w, recoil = 0, elapsed = 0) {
     ctx.fillRect(-23, -5.8, 4, 11.6);
     ctx.strokeRect(-23, -5.8, 4, 11.6);
 
-    // Pre-fire fuse spark!
+    // Pre-fire fuse spark + interruptible telegraph star glint!
     if (windup > 0.2) {
       const pulse = 0.75 + Math.sin(elapsed * 26) * 0.25;
-      ctx.fillStyle = windup > 0.72 ? '#ff5252' : '#ffd54f';
+      ctx.fillStyle = windup > 0.65 ? '#ff5252' : '#ffd54f';
       ctx.beginPath();
       ctx.arc(3, -6, (2.4 + windup * 2.5) * pulse, 0, Math.PI * 2);
       ctx.fill();
+      if (windup > 0.52) drawTelegraphGlint(ctx, -23, 0, windup, elapsed);
     }
     ctx.restore();
   } else if (w.type === 'mortar') {
@@ -882,6 +967,7 @@ function drawDeckWeapon(ctx, w, recoil = 0, elapsed = 0) {
     if (windup > 0.25) {
       ctx.fillStyle = '#ff9800';
       ctx.beginPath(); ctx.arc(-18, 0, 3.5 + windup * 3, 0, Math.PI * 2); ctx.fill();
+      if (windup > 0.52) drawTelegraphGlint(ctx, -20, 0, windup, elapsed);
     }
     ctx.restore();
   } else if (w.type === 'catapult') {
@@ -902,7 +988,28 @@ function drawDeckWeapon(ctx, w, recoil = 0, elapsed = 0) {
     // Cup & stone
     ctx.fillStyle = '#7e8891'; ctx.strokeStyle = INK; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(tx, ty, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    if (windup > 0.52) drawTelegraphGlint(ctx, tx, ty, windup, elapsed);
   }
+  ctx.restore();
+}
+
+function drawTelegraphGlint(ctx, x, y, windup, elapsed) {
+  const r = 5 + (1 - windup) * 14;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = windup > 0.78 ? 'rgba(255, 75, 58, 0.95)' : 'rgba(255, 224, 96, 0.92)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.stroke();
+  // 4-point crisp warning glint
+  const s = 5 + Math.sin(elapsed * 32) * 2;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-s, 0); ctx.lineTo(s, 0);
+  ctx.moveTo(0, -s); ctx.lineTo(0, s);
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -1733,7 +1840,34 @@ export function drawSkillsAndFX(ctx, L, state) {
   }
 }
 
-export function drawAimTrajectory(ctx, L, state, effWind, effGrav) {
+export function drawMechanicRepairBeams(ctx, state) {
+  ctx.save();
+  for (let i = 0; i < state.enemies.length; i++) {
+    const e = state.enemies[i];
+    if (e.dead || !e.healBeamTargetId) continue;
+    const ally = state.enemyMap.get(e.healBeamTargetId);
+    if (!ally || ally.dead) continue;
+    const x1 = e.x - 22;
+    const y1 = e.y - e.cfg.height - 22;
+    const x2 = ally.x;
+    const y2 = ally.y - ally.cfg.height * 0.55;
+    const midX = (x1 + x2) * 0.5;
+    const midY = Math.min(y1, y2) - 28 + Math.sin(state.elapsed * 9) * 5;
+
+    ctx.strokeStyle = 'rgba(142, 245, 110, 0.78)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([7, 5]);
+    ctx.lineDashOffset = -state.elapsed * 40;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo(midX, midY, x2, y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+export function drawAimTrajectory(ctx, L, state, effWind, effGrav, launcherSpeedMult = 1.0) {
   if (!state.aiming) return;
   const sx = L.catapultX + 12;
   const sy = L.catapultY - 12;
@@ -1759,20 +1893,32 @@ export function drawAimTrajectory(ctx, L, state, effWind, effGrav) {
     ctx.beginPath(); ctx.arc(state.aimCurrX, state.aimCurrY, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   }
 
-  // Crisp White-with-Black-Outline Dotted Parabolic Arc (EXACT match to screenshot!)
+  // Exact physics-integrated dotted parabolic arc matching mass, aerodynamic drag & wind!
+  const pDef = PROJECTILE_DEFS.find((d) => d.id === state.selectedProj) || PROJECTILE_DEFS[0];
+  const dots = predictTrajectoryPoints(
+    sx, sy,
+    state.aimVx * launcherSpeedMult,
+    state.aimVy * launcherSpeedMult,
+    pDef.mass || 1.0,
+    pDef.drag || 0.00018,
+    effWind,
+    effGrav,
+    L.seaY,
+    L.worldW,
+    22,
+    0.056
+  );
+
   ctx.lineWidth = 1.7;
-  for (let step = 1; step <= 22; step++) {
-    const t = step * 0.056;
-    const px = sx + state.aimVx * t + 0.5 * effWind * t * t;
-    const py = sy + state.aimVy * t + 0.5 * effGrav * t * t;
-    if (py > L.seaY + 12 || px > L.worldW + 20) break;
+  for (let i = 0; i < dots.length; i++) {
+    const step = i + 1;
     const alpha = Math.max(0.25, 1 - step / 26);
     const dotR = Math.max(2.3, 4.3 - step * 0.085);
     ctx.globalAlpha = alpha;
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#1d1a17';
     ctx.beginPath();
-    ctx.arc(px, py, dotR, 0, Math.PI * 2);
+    ctx.arc(dots[i].x, dots[i].y, dotR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }

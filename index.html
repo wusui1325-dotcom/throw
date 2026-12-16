@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=4.1" />
+  <link rel="stylesheet" href="style.css?v=5.0" />
 </head>
 <body>
   <div id="app">
@@ -38,9 +38,14 @@
       </div>
 
       <div class="sub-telemetry">
-        <div class="wood-pill" id="towerPill" title="目前要塞等級">
+        <div class="wood-pill" id="towerPill" title="城堡三段結構（頂層堞口 / 中段城牆 / 地基城門）">
           <span class="ico" id="towerTierIcon"></span>
           <span id="towerTierBadge" class="stat-val">原木哨塔</span>
+          <span class="sec-stack" aria-label="三段結構狀態">
+            <span id="secParapetDot" class="sec-bar ok"></span>
+            <span id="secMidDot" class="sec-bar ok"></span>
+            <span id="secBaseDot" class="sec-bar ok"></span>
+          </span>
         </div>
         <div class="wood-pill" id="weatherPill" title="天氣與海風方向">
           <span class="ico" id="weatherIcon" data-icon="weather_clear"></span>
@@ -222,7 +227,7 @@
       <div class="modal-panel compact-panel">
         <div class="compact-badge danger" data-icon="skull"></div>
         <h2>城堡淪陷</h2>
-        <p class="modal-sub">海盜艦隊衝破了海岸防線</p>
+        <p id="gameOverReason" class="modal-sub">海盜艦隊衝破了海岸防線</p>
         <div class="summary-grid">
           <div class="summary-card">
             <span class="ico" data-icon="clock"></span>
@@ -269,6 +274,6 @@
     </div>
   </div>
 
-  <script type="module" src="game.js?v=4.1"></script>
+  <script type="module" src="game.js?v=5.0"></script>
 </body>
 </html>
