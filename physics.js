@@ -311,39 +311,203 @@ export function stepShipBuoyancy(ship, waveY, waveSlope, dt, minX, maxX) {
   ship.listAngle = clamp((ship.listAngle || 0) + ship.pitchVel * dt, -0.58, 0.58);
 }
 
-export function stepAirshipPhysics(airship, targetCruiseY, dt, minX, maxX) {
-  // Horizontal surge damping
-  if (Math.abs(airship.surgeVx || 0) > 0.5) {
+// ============================================================
+// 5. AIRSHIP BALLOON TEARING, GAS-JET THRUST & RUPTURE PHYSICS
+// ============================================================
+export function recordBalloonTear(airship, hitX, hitY, projVx = 0, projVy = 0, dmgRatio = 0.25) {
+  if (!airship.balloonTears) airship.balloonTears = [];
+  const rx = airship.cfg.balloonRx || 44;
+  const ry = airship.cfg.balloonRy || 26;
+  const by = airship.y + (airship.cfg.balloonOy || -44);
+
+  // Transform hit point into balloon local frame
+  const cosA = Math.cos(-(airship.listAngle || 0));
+  const sinA = Math.sin(-(airship.listAngle || 0));
+  const dxW = hitX - airship.x;
+  const dyW = hitY - by;
+  const ox = clamp(dxW * cosA - dyW * sinA, -rx * 0.82, rx * 0.82);
+  const oy = clamp(dxW * sinA + dyW * cosA, -ry * 0.78, ry * 0.78);
+
+  // Outward gas-jet normal from balloon center through puncture
+  const nLen = Math.hypot(ox / Math.max(1, rx), oy / Math.max(1, ry)) || 1;
+  const nx = (ox / Math.max(1, rx)) / nLen;
+  const ny = (oy / Math.max(1, ry)) / nLen;
+
+  // Slash direction from projectile velocity
+  const vLen = Math.hypot(projVx, projVy) || 1;
+  const slashAngle = Math.atan2(projVy / vLen, projVx / vLen);
+  const tearLen = clamp(9 + dmgRatio * 24 + Math.random() * 6, 8, 28);
+  const tearWid = clamp(4.5 + dmgRatio * 10 + Math.random() * 3, 4, 14);
+
+  // Build jagged rip polygon offsets (6-8 uneven tear teeth)
+  const pts = [];
+  const segs = 7;
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const radScale = 0.65 + Math.random() * 0.65;
+    pts.push({
+      x: Math.cos(a) * tearLen * 0.52 * radScale,
+      y: Math.sin(a) * tearWid * 0.55 * radScale,
+    });
+  }
+
+  // Attached flapping cloth shreds around tear rim
+  const flaps = [];
+  const flapCount = dmgRatio > 0.35 ? 3 : 2;
+  for (let f = 0; f < flapCount; f++) {
+    flaps.push({
+      ang: (Math.random() - 0.5) * Math.PI * 1.6,
+      len: 7 + Math.random() * 10,
+      wid: 3 + Math.random() * 3.5,
+      phase: Math.random() * Math.PI * 2,
+    });
+  }
+
+  const tear = {
+    ox, oy, nx, ny,
+    angle: slashAngle + (Math.random() - 0.5) * 0.45,
+    len: tearLen,
+    wid: tearWid,
+    pts,
+    flaps,
+    jetPower: clamp(0.45 + dmgRatio * 1.1, 0.45, 1.4),
+    age: 0,
+  };
+
+  if (airship.balloonTears.length >= 6) airship.balloonTears.shift();
+  airship.balloonTears.push(tear);
+
+  // Immediate Newton's 3rd-law puncture recoil & rotational kick!
+  const kick = clamp(45 + dmgRatio * 95, 35, 130);
+  airship.surgeVx = clamp((airship.surgeVx || 0) - nx * kick * 0.7, -190, 220);
+  airship.heaveVel = clamp((airship.heaveVel || 0) - ny * kick * 0.55, -160, 160);
+  const torqueSign = (ox * ny - oy * nx) >= 0 ? 1 : -1;
+  airship.pitchVel = clamp((airship.pitchVel || 0) + torqueSign * (0.55 + dmgRatio * 1.2), -3.2, 3.2);
+  airship.gondolaSwingVel = clamp((airship.gondolaSwingVel || 0) + (projVx >= 0 ? -1.4 : 1.4), -4.5, 4.5);
+
+  return tear;
+}
+
+export function ruptureAirshipBalloon(airship, hitX, hitY, projVx = 0, projVy = 0) {
+  if (!airship.balloonTears || airship.balloonTears.length === 0) {
+    recordBalloonTear(airship, hitX, hitY, projVx, projVy, 0.85);
+  } else {
+    // Expand existing tears violently as the envelope splits open!
+    for (let i = 0; i < airship.balloonTears.length; i++) {
+      const t = airship.balloonTears[i];
+      t.len = Math.min(34, t.len * 1.45);
+      t.wid = Math.min(18, t.wid * 1.4);
+      t.jetPower = Math.min(1.8, t.jetPower * 1.5);
+    }
+  }
+
+  airship.crashing = true;
+  airship.ruptureWhipTimer = 0.48; // Violent balloon-whip gas-jet burst!
+  const mainTear = airship.balloonTears[airship.balloonTears.length - 1];
+  airship.whipNx = mainTear ? mainTear.nx : -0.7;
+  airship.whipNy = mainTear ? mainTear.ny : -0.7;
+
+  // Snap 1 to 3 iron suspension ropes from the violent shock!
+  if (!airship.brokenRopes) airship.brokenRopes = [false, false, false, false];
+  const snapCount = 1 + Math.floor(Math.random() * 3);
+  for (let s = 0; s < snapCount; s++) {
+    const idx = Math.floor(Math.random() * 4);
+    airship.brokenRopes[idx] = true;
+  }
+
+  // Initial erratic whip impulse (classic popped-balloon dart!)
+  airship.surgeVx = clamp((airship.surgeVx || 0) - airship.whipNx * 135, -240, 240);
+  airship.heaveVel = clamp((airship.heaveVel || 0) - airship.whipNy * 95 - 35, -210, 180);
+  airship.pitchVel = clamp((airship.pitchVel || 0) + (Math.random() < 0.5 ? -1 : 1) * (2.2 + Math.random() * 1.6), -4.5, 4.5);
+  airship.gondolaSwingVel = clamp((airship.gondolaSwingVel || 0) + (Math.random() < 0.5 ? -3.4 : 3.4), -5.5, 5.5);
+}
+
+export function stepAirshipPhysics(airship, targetCruiseY, dt, minX, maxX, windX = 0) {
+  if (airship.gasPressure === undefined) airship.gasPressure = 1.0;
+  if (airship.deflateAnim === undefined) airship.deflateAnim = 0.0;
+  if (airship.gondolaSwing === undefined) airship.gondolaSwing = 0.0;
+  if (airship.gondolaSwingVel === undefined) airship.gondolaSwingVel = 0.0;
+
+  // Age tears
+  const tears = airship.balloonTears || [];
+  let jetFx = 0;
+  let jetFy = 0;
+  let jetTorque = 0;
+  for (let i = 0; i < tears.length; i++) {
+    const t = tears[i];
+    t.age += dt;
+    // Escaping gas exerts continuous Newton's 3rd-law thrust proportional to remaining pressure
+    const pScale = airship.gasPressure * t.jetPower;
+    jetFx -= t.nx * pScale * 38;
+    jetFy -= t.ny * pScale * 28;
+    jetTorque += (t.ox * t.ny - t.oy * t.nx) * pScale * 0.018;
+  }
+
+  // Horizontal surge damping + gas-jet lateral push
+  airship.surgeVx = (airship.surgeVx || 0) + jetFx * dt;
+  if (Math.abs(airship.surgeVx) > 0.5) {
     airship.x = clamp(airship.x + airship.surgeVx * dt, minX, maxX);
-    airship.surgeVx *= Math.exp(-2.2 * dt);
+    airship.surgeVx *= Math.exp(-2.1 * dt);
   } else {
     airship.surgeVx = 0;
   }
+
+  // Pendulum physics for wooden gondola hanging on (possibly snapped) ropes
+  const brokenCount = (airship.brokenRopes || []).filter(Boolean).length;
+  const ropeBias = brokenCount > 0 ? (airship.listDir || 1) * brokenCount * 0.14 : 0;
+  const gAcc = ((ropeBias - airship.gondolaSwing) * 22) - airship.gondolaSwingVel * 3.2 - (airship.pitchVel || 0) * 0.6;
+  airship.gondolaSwingVel = clamp(airship.gondolaSwingVel + gAcc * dt, -6, 6);
+  airship.gondolaSwing = clamp(airship.gondolaSwing + airship.gondolaSwingVel * dt, -0.75, 0.75);
 
   const maxB = airship.cfg.balloonHp ? Math.max(1, airship.maxBalloonHp || airship.cfg.balloonHp) : 1;
   const liftRatio = clamp((airship.balloonHp || 0) / maxB, 0, 1);
 
   if (airship.crashing || liftRatio <= 0) {
-    // Gas lost -> real gravity dive + aerodynamic drag + tumble torque!
     airship.crashing = true;
-    airship.heaveVel = Math.min(480, (airship.heaveVel || 20) + 460 * dt);
+    // Rapid deflation & envelope collapse
+    airship.gasPressure = Math.max(0, airship.gasPressure - dt * 2.1);
+    airship.deflateAnim = Math.min(1, airship.deflateAnim + dt * 2.4);
+
+    // Phase 1: Violent gas-jet whip right after rupture!
+    if ((airship.ruptureWhipTimer || 0) > 0) {
+      airship.ruptureWhipTimer = Math.max(0, airship.ruptureWhipTimer - dt);
+      const whipFrac = airship.ruptureWhipTimer / 0.48;
+      const flutter = Math.sin(airship.bobPhase * 11) * 165 * whipFrac;
+      airship.surgeVx = clamp((airship.surgeVx || 0) + (-airship.whipNx * 220 * whipFrac + flutter) * dt, -260, 260);
+      airship.heaveVel = clamp((airship.heaveVel || 0) + (-airship.whipNy * 140 * whipFrac + 260) * dt, -220, 480);
+      airship.pitchVel = clamp((airship.pitchVel || 0) + Math.cos(airship.bobPhase * 9) * 8.5 * whipFrac * dt, -4.8, 4.8);
+    } else {
+      // Phase 2: Gravity plunge with realistic quadratic air drag (shredded canopy acts like a ragged drogue!)
+      const v = airship.heaveVel || 20;
+      const aeroDrag = 0.00145 * v * Math.abs(v);
+      airship.heaveVel = Math.min(460, v + (510 - aeroDrag) * dt);
+      airship.pitchVel = clamp((airship.pitchVel || 0) + ((airship.listDir || 1) * 1.45 - airship.pitchVel * 0.55) * dt, -3.8, 3.8);
+    }
+
+    // Wind drifts the falling shredded balloon realistically
+    airship.x = clamp(airship.x + (-36 + windX * 0.32) * dt, minX, maxX);
     airship.y += airship.heaveVel * dt;
-    airship.x -= 48 * dt;
-    airship.pitchVel = clamp((airship.pitchVel || 0) + 1.8 * dt, -3.5, 3.5);
-    airship.listAngle = clamp((airship.listAngle || 0) + airship.pitchVel * dt, -1.1, 1.1);
+    airship.listAngle = clamp((airship.listAngle || 0) + airship.pitchVel * dt, -1.35, 1.35);
     return;
   }
 
-  // Partial gas leak reduces buoyant equilibrium altitude smoothly!
-  const leakSag = (1 - liftRatio) * 110;
-  const desiredY = targetCruiseY + leakSag + Math.sin(airship.bobPhase) * 6;
-  const yAcc = (desiredY - airship.y) * 10 - (airship.heaveVel || 0) * 3.8;
+  // Smoothly track gasPressure toward liftRatio (with slight extra pressure bleed when torn)
+  const targetPressure = clamp(liftRatio, 0.15, 1.0);
+  airship.gasPressure += (targetPressure - airship.gasPressure) * Math.min(1, dt * 4.5);
+  airship.deflateAnim = clamp(1 - airship.gasPressure, 0, 0.85);
+
+  // Partial gas leak reduces buoyant equilibrium altitude + adds unstable flutter!
+  const leakSeverity = 1 - airship.gasPressure;
+  const leakSag = leakSeverity * 125;
+  const leakWobble = leakSeverity * Math.sin(airship.bobPhase * 3.8) * 10;
+  const desiredY = targetCruiseY + leakSag + Math.sin(airship.bobPhase) * 6 + leakWobble;
+  const yAcc = (desiredY - airship.y) * 10 - (airship.heaveVel || 0) * 3.6 + jetFy;
   airship.heaveVel = (airship.heaveVel || 0) + yAcc * dt;
   airship.y += airship.heaveVel * dt;
 
-  // Pitch stabilization with gentle wind sway
-  const targetPitch = (1 - liftRatio) * 0.22 * (airship.listDir || 1) + Math.cos(airship.bobPhase) * 0.03;
-  const pAcc = (targetPitch - (airship.listAngle || 0)) * 14 - (airship.pitchVel || 0) * 3.8;
+  // Pitch stabilization disturbed by asymmetric tear gas-jet torque!
+  const targetPitch = leakSeverity * 0.28 * (airship.listDir || 1) + Math.cos(airship.bobPhase) * (0.03 + leakSeverity * 0.06);
+  const pAcc = (targetPitch - (airship.listAngle || 0)) * 13 - (airship.pitchVel || 0) * 3.5 + jetTorque;
   airship.pitchVel = (airship.pitchVel || 0) + pAcc * dt;
-  airship.listAngle = clamp((airship.listAngle || 0) + airship.pitchVel * dt, -0.45, 0.45);
+  airship.listAngle = clamp((airship.listAngle || 0) + airship.pitchVel * dt, -0.58, 0.58);
 }

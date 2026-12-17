@@ -1,10 +1,12 @@
 // ============================================================
 // THROW — Infinite 3-Stone Stress-Relief Mode Rush AI
 // Enemies NEVER stop to attack or heal; they charge straight
-// toward the tower at normal speed. Reaching the tower = defeat!
+// toward the tower at normal speed. Sea ships reaching the
+// tower trigger defeat immediately; air enemies descend to the
+// mid-section of the tower before triggering defeat!
 // ============================================================
 
-import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.0';
+import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.1';
 
 export function getRushAirBand(L) {
   if (L.isPortrait) {
@@ -26,6 +28,7 @@ export function pickRushSpawnY(cfg, L) {
 export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
   const towerRightEdge = L.towerX + L.towerW * 0.5;
   const defeatLineX = towerRightEdge + 10;
+  const towerMidY = L.towerTopY + (L.towerBaseY - L.towerTopY) * 0.52;
 
   for (let i = 0; i < state.enemies.length; i++) {
     const e = state.enemies[i];
@@ -37,7 +40,32 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
 
     // 1. Physics Integration: Buoyancy (Sea) vs Gas-Lift (Air)
     if (e.cfg.air) {
-      stepAirshipPhysics(e, e.cruiseY, dt, towerRightEdge - 40, L.worldW + 220);
+      stepAirshipPhysics(e, e.cruiseY, dt, towerRightEdge - 40, L.worldW + 220, state.windX || 0);
+
+      // Hissing gas-jet plumes escaping from punctured balloon tears!
+      if (e.balloonTears && e.balloonTears.length > 0 && ((e.gasPressure || 0) > 0.08 || (e.ruptureWhipTimer || 0) > 0)) {
+        const jetRate = (e.ruptureWhipTimer || 0) > 0 ? 34 : (10 + e.balloonTears.length * 4);
+        if (Math.random() < dt * jetRate) {
+          const tear = e.balloonTears[Math.floor(Math.random() * e.balloonTears.length)];
+          const cosA = Math.cos(e.listAngle || 0);
+          const sinA = Math.sin(e.listAngle || 0);
+          const by = e.y + (e.cfg.balloonOy || -44);
+          const tx = e.x + tear.ox * cosA - tear.oy * sinA;
+          const ty = by + tear.ox * sinA + tear.oy * cosA;
+          const wnx = tear.nx * cosA - tear.ny * sinA;
+          const wny = tear.nx * sinA + tear.ny * cosA;
+          const jetAngle = Math.atan2(wny, wnx);
+          fx.spawnParticles(tx, ty, 1, {
+            color: (e.ruptureWhipTimer || 0) > 0 ? 'rgba(245, 248, 252, 0.82)' : 'rgba(232, 238, 245, 0.65)',
+            speed: 115 + (e.ruptureWhipTimer || 0) * 140,
+            gravity: -45,
+            size: (e.ruptureWhipTimer || 0) > 0 ? 4.8 : 3.4,
+            life: 0.34,
+            spread: 0.42,
+            angle: jetAngle,
+          });
+        }
+      }
 
       // Crashing airship spiral dive & mid-air ship-crush collision!
       if (e.crashing) {
@@ -45,6 +73,16 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
           fx.spawnParticles(e.x, e.y - 26, 1, {
             color: 'rgba(55,50,46,0.72)', speed: 42, gravity: -60, size: 5.5, life: 0.62,
           });
+        }
+        if (fx.spawnClothShreds && Math.random() < dt * 6.5) {
+          fx.spawnClothShreds(
+            e.x + (Math.random() - 0.5) * 32,
+            e.y + (e.cfg.balloonOy || -44) + (Math.random() - 0.5) * 16,
+            1,
+            e.type === 'dirigible',
+            (state.windX || 0) * 0.25,
+            -35
+          );
         }
         for (let j = 0; j < state.enemies.length; j++) {
           const other = state.enemies[j];
@@ -106,9 +144,13 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
         e.balloonHp -= e.burnDps * 0.55 * dt;
         if (e.balloonHp <= 0) {
           e.balloonHp = 0;
-          e.crashing = true;
-          fx.playBalloonPop();
-          fx.addPopup(e.x, e.y - 46, '火焰燒穿氣球！', '#ffab40', 15);
+          if (fx.onBalloonRupture) {
+            fx.onBalloonRupture(e, e.x, e.y + (e.cfg.balloonOy || -44), 0, -80, '火焰燒穿氣球！');
+          } else {
+            e.crashing = true;
+            fx.playBalloonPop();
+            fx.addPopup(e.x, e.y - 46, '火焰燒穿氣球！', '#ffab40', 15);
+          }
         }
       }
       if (e.hp <= 0) {
@@ -137,19 +179,47 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     e.stopped = false;
     const sailSlow = (e.cfg.hasSail && e.sailHp <= 0) ? 0.45 : 1.0;
     const moveSpeed = e.speed * sailSlow * (state.rushTimer > 0 ? 1.55 : 1.0);
-    e.x -= moveSpeed * enemyDt;
-
-    if (!e.cfg.air && Math.random() < dt * 5.5) {
-      fx.spawnParticles(e.x - e.cfg.width * 0.42, getWaveY(e.x) + 3, 1, {
-        color: 'rgba(235, 253, 255, 0.85)', speed: 56, gravity: 185, size: 2.5, life: 0.32, spread: 1.0, angle: -0.9,
-      });
-    }
-
-    // 5. Instant Defeat upon Reaching the Tower!
     const bowX = e.x - e.cfg.width * 0.42;
-    if (bowX <= defeatLineX) {
-      fx.onEnemyReachedTower(e);
-      return;
+
+    if (e.cfg.air) {
+      // Air enemies arriving at the tower enter a descending approach down to the tower mid-section!
+      if (e.descendingToTower || bowX <= defeatLineX + 14) {
+        if (!e.descendingToTower) {
+          e.descendingToTower = true;
+          fx.addPopup(e.x, e.y - 54, '飛艇降高逼近塔樓！', '#ffab40', 14);
+        }
+        // Gently hold beside the tower wall while descending
+        const holdX = towerRightEdge + e.cfg.width * 0.34;
+        if (e.x > holdX) {
+          e.x = Math.max(holdX, e.x - moveSpeed * 0.35 * enemyDt);
+        } else if (e.x < holdX - 6) {
+          e.x = Math.min(holdX, e.x + 28 * enemyDt);
+        }
+        // Descend smoothly toward tower mid-section
+        const descendSpeed = Math.max(52, moveSpeed * 0.85);
+        e.cruiseY = Math.min(towerMidY, e.cruiseY + descendSpeed * enemyDt);
+
+        if (e.y >= towerMidY - 10) {
+          fx.onEnemyReachedTower(e);
+          return;
+        }
+      } else {
+        e.x -= moveSpeed * enemyDt;
+      }
+    } else {
+      e.x -= moveSpeed * enemyDt;
+
+      if (Math.random() < dt * 5.5) {
+        fx.spawnParticles(e.x - e.cfg.width * 0.42, getWaveY(e.x) + 3, 1, {
+          color: 'rgba(235, 253, 255, 0.85)', speed: 56, gravity: 185, size: 2.5, life: 0.32, spread: 1.0, angle: -0.9,
+        });
+      }
+
+      // Sea ships: Instant Defeat upon Reaching the Tower!
+      if (bowX <= defeatLineX) {
+        fx.onEnemyReachedTower(e);
+        return;
+      }
     }
   }
 }

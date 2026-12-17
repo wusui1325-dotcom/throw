@@ -20,8 +20,8 @@ import {
   FIXED_DT, clamp, stepBallistic, solveBallisticVelocity,
   sweepSegmentCircle, sweepSegmentEllipse, sweepSegmentAABB,
   computeImpactKinematics, reflectProjectile, tryWaterSkip,
-  applyShipImpactImpulse,
-} from './physics.js?v=5.0';
+  applyShipImpactImpulse, recordBalloonTear, ruptureAirshipBalloon,
+} from './physics.js?v=5.1';
 import {
   calculateKineticDamage, createCastleStructure, syncCastleTotalHp,
   applyEnemyHitToCastle, stepCastleStructure, repairCastleStructure,
@@ -29,7 +29,7 @@ import {
 } from './damage.js?v=5.0';
 import {
   pickTacticalSlot, interruptEnemyTelegraph, stepEnemiesAI,
-} from './enemy_ai.js?v=5.0';
+} from './enemy_ai.js?v=5.1';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -40,7 +40,7 @@ import {
   drawRagdolls, drawProjectiles, drawSupplyCrates, drawMines,
   drawSkillsAndFX, drawMechanicRepairBeams, drawAimTrajectory,
   drawSkillTargetingOverlay, drawPopups,
-} from './renderer.js?v=5.0';
+} from './renderer.js?v=5.1';
 
 const SAVE_KEY = 'throw_autosave_v5';
 
@@ -539,7 +539,7 @@ function spawnParticles(x, y, count, opts = {}) {
   }
 }
 function spawnDebris(x, y, count, color, vxBias = 50) {
-  const cap = 45;
+  const cap = 65;
   if (state.debris.length + count > cap) {
     state.debris.splice(0, Math.min(state.debris.length, state.debris.length + count - cap));
   }
@@ -556,6 +556,56 @@ function spawnDebris(x, y, count, color, vxBias = 50) {
       life: 1.45,
     });
   }
+}
+function spawnClothShreds(x, y, count, isDirigible = false, vxBias = 0, vyBias = -45) {
+  const cap = 72;
+  if (state.debris.length + count > cap) {
+    state.debris.splice(0, Math.min(state.debris.length, state.debris.length + count - cap));
+  }
+  const palette = isDirigible
+    ? ['#5c6672', '#444c56', '#7b8591', '#b44332', '#d2c2a3']
+    : ['#efe2c8', '#dcc69f', '#c9ae80', '#d6654f', '#b44332'];
+  for (let i = 0; i < count; i++) {
+    state.debris.push({
+      kind: 'cloth',
+      x: x + (Math.random() - 0.5) * 18,
+      y: y + (Math.random() - 0.5) * 12,
+      vx: vxBias + (Math.random() - 0.5) * 165,
+      vy: vyBias + (Math.random() - 0.5) * 115,
+      w: 10 + Math.random() * 12,
+      h: 4 + Math.random() * 5,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 7.5,
+      flutterPhase: Math.random() * Math.PI * 2,
+      flutterSpeed: 7 + Math.random() * 6,
+      color: palette[Math.floor(Math.random() * palette.length)],
+      life: 1.85 + Math.random() * 0.95,
+    });
+  }
+}
+function onBalloonRupture(enemy, hitX, hitY, vx = 0, vy = 0, popupText = '氣球撕裂爆破！') {
+  const bx = enemy.x;
+  const by = enemy.y + (enemy.cfg.balloonOy || -44);
+  enemy.balloonHp = 0;
+  ruptureAirshipBalloon(enemy, hitX, hitY, vx, vy);
+  sound.playBalloonPop();
+  spawnClothShreds(bx, by, 14, enemy.type === 'dirigible', vx * 0.16, vy * 0.1 - 55);
+  spawnParticles(bx, by, 16, {
+    color: 'rgba(240, 245, 252, 0.85)', speed: 175, gravity: -55, size: 5.2, life: 0.48,
+  });
+  spawnParticles(enemy.x, enemy.y - 16, 7, {
+    color: '#ffd54f', speed: 145, gravity: 240, size: 2.6, life: 0.34,
+  });
+  if (popupText) addPopup(bx, by - 16, popupText, '#ffe066', 16);
+}
+function shatterAirshipMidAir(enemy, hitX, hitY, vx = 0, vy = 0) {
+  if (enemy.dead) return;
+  spawnDebris(enemy.x, enemy.y + 8, 13, '#8b5a2b', vx * 0.2);
+  spawnDebris(enemy.x, enemy.y + 4, 6, '#5c6672', vx * 0.15);
+  spawnClothShreds(enemy.x, enemy.y + (enemy.cfg.balloonOy || -44), 12, enemy.type === 'dirigible', vx * 0.22, -75);
+  spawnParticles(hitX, hitY, 18, { color: '#ffab40', speed: 195, gravity: 180, size: 4.5, life: 0.45 });
+  addPopup(enemy.x, enemy.y - 38, '飛艇空中解體！', '#ffab40', 17);
+  sinkEnemyShip(enemy, true);
 }
 function spawnWaterSplash(x, power = 1) {
   const sy = getWaveY(x);
@@ -793,6 +843,14 @@ function spawnEnemy(forceType = null, originX = null) {
     sailHp: cfg.hasSail ? Math.round(cfg.sailHp * hpScale) : 0,
     shieldHp: cfg.hasShield ? Math.round(cfg.shieldHp * hpScale) : 0,
     crashing: false,
+    // Airship tearing, gas-pressure & gondola pendulum state
+    balloonTears: [],
+    brokenRopes: [false, false, false, false],
+    gasPressure: 1.0,
+    deflateAnim: 0,
+    ruptureWhipTimer: 0,
+    gondolaSwing: 0,
+    gondolaSwingVel: 0,
     // Tactical AI states
     passDir: -1,
     healTimer: cfg.healer ? 2.8 : 0,
@@ -900,10 +958,12 @@ function damageEnemyHull(enemy, rawDmg, opts = {}) {
     enemy.floodRate = Math.min(0.45, (enemy.floodRate || 0) + floodAdd);
   }
 
-  if (enemy.cracks.length < 7 && !enemy.cfg.air) {
+  if (enemy.cracks.length < 7) {
     enemy.cracks.push({
       ox: clamp(hitX - enemy.x, -enemy.cfg.width * 0.36, enemy.cfg.width * 0.36),
-      oy: clamp(hitY - enemy.y, -enemy.cfg.height + 4, -4),
+      oy: enemy.cfg.air
+        ? clamp(hitY - enemy.y, 0, 22)
+        : clamp(hitY - enemy.y, -enemy.cfg.height + 4, -4),
       len: 10 + Math.random() * 14,
       ang: (Math.random() - 0.5) * 2.1,
     });
@@ -964,9 +1024,7 @@ function sinkEnemyShip(enemy, splitSnap = false) {
       if (distSq(other.x, other.y, enemy.x, enemy.y) <= rad * rad) {
         applyShipImpactImpulse(other, enemy.x, enemy.y, (other.x - enemy.x) * 3.5, -240, 2.2);
         if (other.cfg.air && other.balloonHp > 0) {
-          other.balloonHp = 0;
-          other.crashing = true;
-          sound.playBalloonPop();
+          onBalloonRupture(other, enemy.x, enemy.y, (other.x - enemy.x) * 2.5, -180, '衝擊波撕裂氣球！');
         }
         damageEnemyHull(other, blastDmg, { ignoreArmor: true, dmgType: 'explosive', burnDps: 20, burnDur: 3.8, breachForce: true });
       }
@@ -992,8 +1050,13 @@ function sinkEnemyShip(enemy, splitSnap = false) {
     vy: enemy.cfg.air ? 95 : 24, alpha: 1, life: 1.55,
   });
 
-  if (!enemy.cfg.air) spawnWaterSplash(enemy.x, splitSnap ? 1.55 : 0.95);
-  else spawnExplosion(enemy.x, enemy.y, 75, true);
+  if (!enemy.cfg.air) {
+    spawnWaterSplash(enemy.x, splitSnap ? 1.55 : 0.95);
+  } else {
+    spawnClothShreds(enemy.x, enemy.y + (enemy.cfg.balloonOy || -44), 10, enemy.type === 'dirigible', 0, -55);
+    spawnDebris(enemy.x, enemy.y + 6, 8, '#8b5a2b', 0);
+    spawnExplosion(enemy.x, enemy.y, 75, true);
+  }
 
   let anyAlive = false;
   for (let i = 0; i < state.enemies.length; i++) if (!state.enemies[i].dead) { anyAlive = true; break; }
@@ -1026,17 +1089,18 @@ function resolveSweptProjectileEnemy(p, enemy) {
         baseDamage: p.damage, dmgType: p.dmgType, armorPen: p.armorPen,
         targetMaterial: 'balloon', targetArmor: 0, keNorm: kin.keNorm, cosTheta: kin.cosTheta,
       });
+      const maxB = Math.max(1, enemy.maxBalloonHp || enemy.cfg.balloonHp || 1);
+      const tearRatio = clamp(calc.finalDmg / maxB, 0.15, 1.0);
       enemy.balloonHp -= calc.finalDmg;
       enemy.hitFlash = 0.14;
-      spawnParticles(hit.ix, hit.iy, 10, { color: '#d6b68a', speed: 150, life: 0.45 });
+      recordBalloonTear(enemy, hit.ix, hit.iy, p.vx, p.vy, tearRatio);
+      spawnClothShreds(hit.ix, hit.iy, enemy.balloonHp <= 0 ? 12 : 4, enemy.type === 'dirigible', p.vx * 0.2, p.vy * 0.15);
+      spawnParticles(hit.ix, hit.iy, 9, { color: 'rgba(235, 242, 248, 0.8)', speed: 145, gravity: -40, size: 4.2, life: 0.38 });
       if (enemy.balloonHp <= 0) {
-        enemy.balloonHp = 0;
-        enemy.crashing = true;
-        sound.playBalloonPop();
-        addPopup(bx, by - 16, '氣球刺穿墜落！', '#ffe066', 16);
+        onBalloonRupture(enemy, hit.ix, hit.iy, p.vx, p.vy, '氣球撕裂墜落！');
       } else {
         sound.playHit(false);
-        addPopup(bx, by - 12, '氣球漏氣下沉！', '#fff3d6', 13);
+        addPopup(bx, by - 12, '帆布撕開漏氣！', '#fff3d6', 13);
       }
       damageEnemyHull(enemy, calc.finalDmg * 0.45, { isRawFinal: true, hitX: hit.ix, hitY: hit.iy });
       return p.pierceLeft <= 1 ? 'remove' : 'pierce';
@@ -1204,6 +1268,11 @@ function resolveSweptProjectileEnemy(p, enemy) {
   const strongBreach = p.type === 'spike' || (kin.cosTheta > 0.72 && kin.keNorm > 1.15) || p.damage >= enemy.hp;
   sound.playHit(strongBreach);
 
+  if (enemy.cfg.air && enemy.crashing && (strongBreach || p.damage >= enemy.hp * 0.35)) {
+    shatterAirshipMidAir(enemy, hit.ix, hit.iy, p.vx, p.vy);
+    return 'remove';
+  }
+
   const sunk = damageEnemyHull(enemy, p.damage, {
     dmgType: p.dmgType,
     armorPen: p.armorPen,
@@ -1292,12 +1361,11 @@ function detonatePlayerProj(p) {
         addPopup(e.x, cy - 34, '冰封打斷！', '#7ce5ff', 14);
       }
       if (e.cfg.air && e.balloonHp > 0 && (isFire || p.type === 'bomb')) {
-        e.balloonHp -= Math.round(p.damage * falloff * (isFire ? 1.5 : 0.95));
+        const bDmg = Math.round(p.damage * falloff * (isFire ? 1.5 : 0.95));
+        e.balloonHp -= bDmg;
+        recordBalloonTear(e, p.x, p.y, (e.x - p.x) * 3, -120, clamp(bDmg / Math.max(1, e.maxBalloonHp || 1), 0.25, 1));
         if (e.balloonHp <= 0) {
-          e.balloonHp = 0;
-          e.crashing = true;
-          sound.playBalloonPop();
-          addPopup(e.x, e.y - 44, '氣球燃爆墜毀！', '#ffab40', 15);
+          onBalloonRupture(e, p.x, p.y, (e.x - p.x) * 3, -140, '氣球燃爆撕裂！');
         }
       }
       damageEnemyHull(e, p.damage * falloff, {
@@ -1323,9 +1391,11 @@ const castleFx = {
 
 const aiFx = {
   spawnParticles,
+  spawnClothShreds,
   spawnWaterSplash,
   addPopup,
   playBalloonPop: () => sound.playBalloonPop(),
+  onBalloonRupture,
   damageEnemyHull,
   sinkEnemyShip,
   hitCastle: (opts) => applyEnemyHitToCastle(state, L, opts, castleFx),
@@ -1399,9 +1469,13 @@ function fireProjectile(vx, vy) {
   if (totalVolley === 1) {
     spawnOne(baseVx, baseVy);
   } else {
+    const isTriple = id === 'triple';
+    const vxFan = isTriple ? 0.26 : 0.12;
+    const vyFan = isTriple ? 0.18 : 0.09;
+    const vyShift = isTriple ? 145 : 70;
     for (let k = 0; k < totalVolley; k++) {
       const frac = k / (totalVolley - 1) - 0.5;
-      spawnOne(baseVx * (1 + frac * 0.12), baseVy * (1 + frac * 0.09) + frac * 70);
+      spawnOne(baseVx * (1 + frac * vxFan), baseVy * (1 + frac * vyFan) + frac * vyShift);
     }
   }
   return true;
@@ -1508,7 +1582,7 @@ function castSkill(id, wx) {
       if (e.dead) continue;
       if (Math.abs(e.x - tx) <= 122 + e.cfg.width * 0.45) {
         if (e.shieldHp > 0) e.shieldHp = 0;
-        if (e.balloonHp > 0) { e.balloonHp = 0; e.crashing = true; }
+        if (e.balloonHp > 0) { onBalloonRupture(e, e.x, e.y + (e.cfg.balloonOy || -44), 0, 180, '天雷劈裂氣球！'); }
         interruptEnemyTelegraph(e, aiFx, true);
         damageEnemyHull(e, dmg, { ignoreArmor: true, dmgType: 'explosive', breachForce: true, hitX: e.x, hitY: e.y - 16 });
       }
@@ -1917,7 +1991,8 @@ function update(dt) {
           }
           if (e.cfg.air && e.balloonHp > 0) {
             e.balloonHp -= r.damage;
-            if (e.balloonHp <= 0) { e.balloonHp = 0; e.crashing = true; sound.playBalloonPop(); }
+            recordBalloonTear(e, r.x, r.y, r.vx, r.vy, 0.22);
+            if (e.balloonHp <= 0) { onBalloonRupture(e, r.x, r.y, r.vx, r.vy, '箭雨刺穿氣球！'); }
           }
           damageEnemyHull(e, r.damage, { dmgType: 'pierce', armorPen: 0.35, hitX: r.x, hitY: r.y });
           hit = true;
@@ -2047,11 +2122,10 @@ function updateTowerAddons(dt) {
           state.tracers.push({ x1: ax, y1: ay, x2: airTarget.x, y2: airTarget.y - 36, life: 0.15, color: '#7ce5ff' });
           if (airTarget.balloonHp > 0) {
             airTarget.balloonHp -= dmg;
+            recordBalloonTear(airTarget, airTarget.x, airTarget.y + (airTarget.cfg.balloonOy || -44), 220, -140, 0.35);
+            spawnClothShreds(airTarget.x, airTarget.y + (airTarget.cfg.balloonOy || -44), 3, airTarget.type === 'dirigible', 80, -40);
             if (airTarget.balloonHp <= 0) {
-              airTarget.balloonHp = 0;
-              airTarget.crashing = true;
-              sound.playBalloonPop();
-              addPopup(airTarget.x, airTarget.y - 44, '防空擊墜！', '#7ce5ff', 14);
+              onBalloonRupture(airTarget, airTarget.x, airTarget.y + (airTarget.cfg.balloonOy || -44), 240, -160, '防空擊穿撕裂！');
             }
           }
           damageEnemyHull(airTarget, dmg * 0.75, { dmgType: 'pierce', armorPen: 0.3, hitX: airTarget.x, hitY: airTarget.y });
@@ -2136,10 +2210,20 @@ function updateVisualSubsystems(dt) {
   for (let i = state.debris.length - 1; i >= 0; i--) {
     const d = state.debris[i];
     d.life -= dt;
-    d.vy += GRAVITY * 0.9 * dt;
-    d.x += d.vx * dt;
-    d.y += d.vy * dt;
-    d.rot += d.vrot * dt;
+    if (d.kind === 'cloth') {
+      d.flutterPhase = (d.flutterPhase || 0) + dt * (d.flutterSpeed || 9);
+      const drag = Math.exp(-2.2 * dt);
+      d.vx = d.vx * drag + (state.windX || 0) * 0.48 * dt;
+      d.vy = Math.min(135, d.vy * drag + GRAVITY * 0.14 * dt);
+      d.x += (d.vx + Math.sin(d.flutterPhase) * 34) * dt;
+      d.y += (d.vy + Math.cos(d.flutterPhase * 1.3) * 14) * dt;
+      d.rot += (d.vrot * 0.55 + Math.sin(d.flutterPhase) * 2.4) * dt;
+    } else {
+      d.vy += GRAVITY * 0.9 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.rot += d.vrot * dt;
+    }
     if (d.y >= getWaveY(d.x) || d.life <= 0) state.debris.splice(i, 1);
   }
 

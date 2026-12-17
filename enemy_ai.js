@@ -6,7 +6,7 @@
 // ============================================================
 
 import { ENEMY_PROJ_PROFILES, CASTLE_SECTIONS } from './config.js?v=5.0';
-import { clamp, solveBallisticVelocity, stepShipBuoyancy, stepAirshipPhysics } from './physics.js?v=5.0';
+import { clamp, solveBallisticVelocity, stepShipBuoyancy, stepAirshipPhysics } from './physics.js?v=5.1';
 import { getWeakestCastleSection } from './damage.js?v=5.0';
 
 // ============================================================
@@ -205,12 +205,47 @@ export function stepEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
 
     // 1. Physics Integration: Buoyancy (Sea) vs Gas-Lift (Air)
     if (e.cfg.air) {
-      stepAirshipPhysics(e, e.cruiseY, dt, towerEdge + 95, L.worldW + 140);
+      stepAirshipPhysics(e, e.cruiseY, dt, towerEdge + 95, L.worldW + 140, state.windX || 0);
+
+      // Hissing gas-jet plumes escaping from punctured balloon tears!
+      if (e.balloonTears && e.balloonTears.length > 0 && ((e.gasPressure || 0) > 0.08 || (e.ruptureWhipTimer || 0) > 0)) {
+        const jetRate = (e.ruptureWhipTimer || 0) > 0 ? 34 : (10 + e.balloonTears.length * 4);
+        if (Math.random() < dt * jetRate) {
+          const tear = e.balloonTears[Math.floor(Math.random() * e.balloonTears.length)];
+          const cosA = Math.cos(e.listAngle || 0);
+          const sinA = Math.sin(e.listAngle || 0);
+          const by = e.y + (e.cfg.balloonOy || -44);
+          const tx = e.x + tear.ox * cosA - tear.oy * sinA;
+          const ty = by + tear.ox * sinA + tear.oy * cosA;
+          const wnx = tear.nx * cosA - tear.ny * sinA;
+          const wny = tear.nx * sinA + tear.ny * cosA;
+          const jetAngle = Math.atan2(wny, wnx);
+          fx.spawnParticles(tx, ty, 1, {
+            color: (e.ruptureWhipTimer || 0) > 0 ? 'rgba(245, 248, 252, 0.82)' : 'rgba(232, 238, 245, 0.65)',
+            speed: 115 + (e.ruptureWhipTimer || 0) * 140,
+            gravity: -45,
+            size: (e.ruptureWhipTimer || 0) > 0 ? 4.8 : 3.4,
+            life: 0.34,
+            spread: 0.42,
+            angle: jetAngle,
+          });
+        }
+      }
 
       // Crashing airship spiral dive & mid-air ship-crush collision!
       if (e.crashing) {
         if (Math.random() < dt * 16) {
           fx.spawnParticles(e.x, e.y - 26, 1, { color: 'rgba(55,50,46,0.72)', speed: 42, gravity: -60, size: 5.5, life: 0.62 });
+        }
+        if (fx.spawnClothShreds && Math.random() < dt * 6.5) {
+          fx.spawnClothShreds(
+            e.x + (Math.random() - 0.5) * 32,
+            e.y + (e.cfg.balloonOy || -44) + (Math.random() - 0.5) * 16,
+            1,
+            e.type === 'dirigible',
+            (state.windX || 0) * 0.25,
+            -35
+          );
         }
         for (let j = 0; j < state.enemies.length; j++) {
           const other = state.enemies[j];
@@ -270,9 +305,13 @@ export function stepEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
         e.balloonHp -= e.burnDps * 0.55 * dt;
         if (e.balloonHp <= 0) {
           e.balloonHp = 0;
-          e.crashing = true;
-          fx.playBalloonPop();
-          fx.addPopup(e.x, e.y - 46, '火焰燒穿氣球！', '#ffab40', 15);
+          if (fx.onBalloonRupture) {
+            fx.onBalloonRupture(e, e.x, e.y + (e.cfg.balloonOy || -44), 0, -80, '火焰燒穿氣球！');
+          } else {
+            e.crashing = true;
+            fx.playBalloonPop();
+            fx.addPopup(e.x, e.y - 46, '火焰燒穿氣球！', '#ffab40', 15);
+          }
         }
       }
       if (e.hp <= 0) { fx.sinkEnemyShip(e, false); continue; }
