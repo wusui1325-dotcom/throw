@@ -6,7 +6,7 @@
 // mid-section of the tower before triggering defeat!
 // ============================================================
 
-import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.1';
+import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.2';
 
 export function getRushAirBand(L) {
   if (L.isPortrait) {
@@ -79,7 +79,7 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
             e.x + (Math.random() - 0.5) * 32,
             e.y + (e.cfg.balloonOy || -44) + (Math.random() - 0.5) * 16,
             1,
-            e.type === 'dirigible',
+            e.type === 'bomberBalloon',
             (state.windX || 0) * 0.25,
             -35
           );

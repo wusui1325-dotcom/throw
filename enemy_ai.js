@@ -6,7 +6,7 @@
 // ============================================================
 
 import { ENEMY_PROJ_PROFILES, CASTLE_SECTIONS } from './config.js?v=5.0';
-import { clamp, solveBallisticVelocity, stepShipBuoyancy, stepAirshipPhysics } from './physics.js?v=5.1';
+import { clamp, solveBallisticVelocity, stepShipBuoyancy, stepAirshipPhysics } from './physics.js?v=5.2';
 import { getWeakestCastleSection } from './damage.js?v=5.0';
 
 // ============================================================
@@ -242,7 +242,7 @@ export function stepEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
             e.x + (Math.random() - 0.5) * 32,
             e.y + (e.cfg.balloonOy || -44) + (Math.random() - 0.5) * 16,
             1,
-            e.type === 'dirigible',
+            e.type === 'bomberBalloon',
             (state.windX || 0) * 0.25,
             -35
           );

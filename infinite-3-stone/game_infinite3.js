@@ -24,13 +24,13 @@ import {
   sweepSegmentCircle, sweepSegmentEllipse, sweepSegmentAABB,
   computeImpactKinematics, reflectProjectile, tryWaterSkip,
   applyShipImpactImpulse, recordBalloonTear, ruptureAirshipBalloon,
-} from '../physics.js?v=5.1';
+} from '../physics.js?v=5.2';
 import {
   calculateKineticDamage, createCastleStructure, syncCastleTotalHp,
 } from '../damage.js?v=5.0';
 import {
   getRushAirBand, pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.3';
+} from './enemy_ai_rush.js?v=1.4';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -40,7 +40,7 @@ import {
   drawEnemyEntity, drawSinkingShips, drawRollingStones,
   drawRagdolls, drawProjectiles,
   drawSkillsAndFX, drawPopups,
-} from '../renderer.js?v=5.1';
+} from '../renderer.js?v=5.2';
 
 // Fixed Stress-Relief Mode Constants (Matched to User Screenshots)
 const FIXED_DAY = 80;
@@ -478,7 +478,7 @@ function onBalloonRupture(enemy, hitX, hitY, vx = 0, vy = 0, popupText = '氣球
   enemy.balloonHp = 0;
   ruptureAirshipBalloon(enemy, hitX, hitY, vx, vy);
   sound.playBalloonPop();
-  spawnClothShreds(bx, by, 14, enemy.type === 'dirigible', vx * 0.16, vy * 0.1 - 55);
+  spawnClothShreds(bx, by, 14, enemy.type === 'bomberBalloon', vx * 0.16, vy * 0.1 - 55);
   spawnParticles(bx, by, 16, {
     color: 'rgba(240, 245, 252, 0.85)', speed: 175, gravity: -55, size: 5.2, life: 0.48,
   });
@@ -491,7 +491,7 @@ function shatterAirshipMidAir(enemy, hitX, hitY, vx = 0, vy = 0) {
   if (enemy.dead) return;
   spawnDebris(enemy.x, enemy.y + 8, 13, '#8b5a2b', vx * 0.2);
   spawnDebris(enemy.x, enemy.y + 4, 6, '#5c6672', vx * 0.15);
-  spawnClothShreds(enemy.x, enemy.y + (enemy.cfg.balloonOy || -44), 12, enemy.type === 'dirigible', vx * 0.22, -75);
+  spawnClothShreds(enemy.x, enemy.y + (enemy.cfg.balloonOy || -44), 12, enemy.type === 'bomberBalloon', vx * 0.22, -75);
   spawnParticles(hitX, hitY, 18, { color: '#ffab40', speed: 195, gravity: 180, size: 4.5, life: 0.45 });
   addPopup(enemy.x, enemy.y - 38, '飛艇空中解體！', '#ffab40', 17);
   sinkEnemyShip(enemy, true);
@@ -881,7 +881,7 @@ function sinkEnemyShip(enemy, splitSnap = false) {
   if (!enemy.cfg.air) {
     spawnWaterSplash(enemy.x, splitSnap ? 1.4 : 0.85);
   } else {
-    spawnClothShreds(enemy.x, enemy.y + (enemy.cfg.balloonOy || -44), 10, enemy.type === 'dirigible', 0, -55);
+    spawnClothShreds(enemy.x, enemy.y + (enemy.cfg.balloonOy || -44), 10, enemy.type === 'bomberBalloon', 0, -55);
     spawnDebris(enemy.x, enemy.y + 6, 8, '#8b5a2b', 0);
     spawnExplosion(enemy.x, enemy.y, 75, true);
   }
@@ -921,7 +921,7 @@ function resolveSweptProjectileEnemy(p, enemy) {
       enemy.balloonHp -= calc.finalDmg;
       enemy.hitFlash = 0.14;
       recordBalloonTear(enemy, hit.ix, hit.iy, p.vx, p.vy, tearRatio);
-      spawnClothShreds(hit.ix, hit.iy, enemy.balloonHp <= 0 ? 12 : 4, enemy.type === 'dirigible', p.vx * 0.2, p.vy * 0.15);
+      spawnClothShreds(hit.ix, hit.iy, enemy.balloonHp <= 0 ? 12 : 4, enemy.type === 'bomberBalloon', p.vx * 0.2, p.vy * 0.15);
       spawnParticles(hit.ix, hit.iy, 9, { color: 'rgba(235, 242, 248, 0.8)', speed: 145, gravity: -40, size: 4.2, life: 0.38 });
       if (enemy.balloonHp <= 0) {
         onBalloonRupture(enemy, hit.ix, hit.iy, p.vx, p.vy, '氣球撕裂墜落！');

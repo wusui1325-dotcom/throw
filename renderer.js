@@ -1163,54 +1163,23 @@ export function drawEnemyEntity(ctx, e, elapsed, windX) {
       ctx.restore();
     }
 
-    if (isDirigible) {
-      // Tail stabilizer fins (bent/torn when crashing)
-      ctx.fillStyle = '#b54632'; ctx.strokeStyle = INK; ctx.lineWidth = 1.9;
+    const traceEnvelopePath = () => {
       ctx.beginPath();
-      ctx.moveTo(36, -12); ctx.lineTo(58, bAlive ? -26 : -16); ctx.lineTo(54, -4);
-      ctx.moveTo(36, 10); ctx.lineTo(58, bAlive ? 22 : 14); ctx.lineTo(54, 4);
-      ctx.closePath(); ctx.fill(); ctx.stroke();
-
-      // Elongated striped canvas airship envelope (caved-in top when ruptured!)
-      ctx.fillStyle = flash ? '#fff2d6' : '#d6c19e';
-      ctx.beginPath();
-      if (!bAlive) {
-        const rx = cfg.balloonRx, ry = cfg.balloonRy;
-        ctx.moveTo(-rx, 2);
-        ctx.quadraticCurveTo(-rx * 0.45, -ry * 0.45, -8, -ry * 0.15);
-        ctx.lineTo(0, -ry * 0.55);
-        ctx.lineTo(12, -ry * 0.12);
-        ctx.quadraticCurveTo(rx * 0.55, -ry * 0.5, rx, 2);
-        ctx.quadraticCurveTo(rx * 0.5, ry * 1.05, 0, ry * 0.95);
-        ctx.quadraticCurveTo(-rx * 0.5, ry * 1.05, -rx, 2);
-        ctx.closePath();
-      } else {
-        ctx.ellipse(0, 0, cfg.balloonRx, cfg.balloonRy, 0, 0, Math.PI * 2);
-      }
-      ctx.fill(); ctx.stroke();
-
-      // Crimson pirate stripe band
-      ctx.fillStyle = '#bd4230';
-      ctx.fillRect(-cfg.balloonRx * 0.72, -5, cfg.balloonRx * 1.44, bAlive ? 12 : 8);
-      ctx.strokeRect(-cfg.balloonRx * 0.72, -5, cfg.balloonRx * 1.44, bAlive ? 12 : 8);
-
-      // Spinning rear wooden propeller (stutters/stops when crashing)
-      const propH = bAlive ? (8 + Math.sin(elapsed * 42) * 6) : 9;
-      ctx.strokeStyle = '#6f421a'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(cfg.balloonRx + 4, -propH); ctx.lineTo(cfg.balloonRx + 4, propH); ctx.stroke();
-    } else {
-      // Iconic Stitched Burlap Sack Balloon
-      const bGrad = ctx.createLinearGradient(0, -32, 0, 26);
-      bGrad.addColorStop(0, flash ? '#fff3d6' : '#c49d70');
-      bGrad.addColorStop(0.5, flash ? '#ffe2b0' : '#a47d52');
-      bGrad.addColorStop(1, '#755433');
-      ctx.fillStyle = bGrad;
-      ctx.strokeStyle = INK;
-      ctx.lineWidth = 2.2;
-
-      ctx.beginPath();
-      if (!bAlive) {
-        // Split-open deflated burlap sack!
+      if (isDirigible) {
+        if (!bAlive) {
+          const rx = cfg.balloonRx, ry = cfg.balloonRy;
+          ctx.moveTo(-rx, 2);
+          ctx.quadraticCurveTo(-rx * 0.45, -ry * 0.45, -8, -ry * 0.15);
+          ctx.lineTo(0, -ry * 0.55);
+          ctx.lineTo(12, -ry * 0.12);
+          ctx.quadraticCurveTo(rx * 0.55, -ry * 0.5, rx, 2);
+          ctx.quadraticCurveTo(rx * 0.5, ry * 1.05, 0, ry * 0.95);
+          ctx.quadraticCurveTo(-rx * 0.5, ry * 1.05, -rx, 2);
+          ctx.closePath();
+        } else {
+          ctx.ellipse(0, 0, cfg.balloonRx, cfg.balloonRy, 0, 0, Math.PI * 2);
+        }
+      } else if (!bAlive) {
         ctx.moveTo(-40, 4);
         ctx.quadraticCurveTo(-38, -16, -16, -8);
         ctx.lineTo(-4, -22);
@@ -1221,60 +1190,91 @@ export function drawEnemyEntity(ctx, e, elapsed, windX) {
         ctx.bezierCurveTo(-28, 26, -44, 18, -40, 4);
         ctx.closePath();
       } else {
-        const sagDip = (1 - pressure) * 10;
+        const sagDip = (1 - pressure) * 9;
         ctx.moveTo(-40, 2);
-        ctx.bezierCurveTo(-48, -28 + sagDip, -14, -34 + sagDip * 1.4, 0, -28 + sagDip * 1.6);
-        ctx.bezierCurveTo(18, -36 + sagDip * 1.3, 48, -26 + sagDip, 40, 2);
+        ctx.bezierCurveTo(-48, -28 + sagDip, -14, -34 + sagDip * 1.35, 0, -28 + sagDip * 1.5);
+        ctx.bezierCurveTo(18, -36 + sagDip * 1.25, 48, -26 + sagDip, 40, 2);
         ctx.bezierCurveTo(46, 18, 30, 28, 0, 26);
         ctx.bezierCurveTo(-30, 28, -46, 18, -40, 2);
         ctx.closePath();
       }
-      ctx.fill();
-      ctx.stroke();
+    };
 
-      // Stitched cloth patch on right lobe
+    if (isDirigible) {
+      // Tail stabilizer fins behind envelope
+      ctx.fillStyle = '#b54632'; ctx.strokeStyle = INK; ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(36, -12); ctx.lineTo(58, bAlive ? -26 : -16); ctx.lineTo(54, -4);
+      ctx.moveTo(36, 10); ctx.lineTo(58, bAlive ? 22 : 14); ctx.lineTo(54, 4);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+
+    // Fill envelope base
+    if (isDirigible) {
+      ctx.fillStyle = flash ? '#fff2d6' : '#d6c19e';
+    } else {
+      const bGrad = ctx.createLinearGradient(0, -32, 0, 26);
+      bGrad.addColorStop(0, flash ? '#fff3d6' : '#c49d70');
+      bGrad.addColorStop(0.5, flash ? '#ffe2b0' : '#a47d52');
+      bGrad.addColorStop(1, '#755433');
+      ctx.fillStyle = bGrad;
+    }
+    traceEnvelopePath();
+    ctx.fill();
+
+    // Clip all interior stripes, deflation creases, and tear holes cleanly INSIDE the balloon!
+    ctx.save();
+    traceEnvelopePath();
+    ctx.clip();
+
+    if (isDirigible) {
+      ctx.fillStyle = '#bd4230';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(-cfg.balloonRx, -5, cfg.balloonRx * 2, bAlive ? 12 : 8);
+      ctx.strokeRect(-cfg.balloonRx, -5, cfg.balloonRx * 2, bAlive ? 12 : 8);
+    } else {
       ctx.fillStyle = '#c8a67c';
       ctx.strokeStyle = '#5c3f24';
       ctx.lineWidth = 1.2;
       ctx.fillRect(10, -12, 14, 9);
       ctx.strokeRect(10, -12, 14, 9);
 
-      // Thick horizontal rope belt cinching the sack
       ctx.fillStyle = '#7e868e';
       ctx.strokeStyle = INK;
       ctx.lineWidth = 1.8;
-      ctx.fillRect(-40, -1, 80, 6);
-      ctx.strokeRect(-40, -1, 80, 6);
+      ctx.fillRect(-44, -1, 88, 6);
+      ctx.strokeRect(-44, -1, 88, 6);
     }
 
-    // Dynamic Deflation Wrinkle Creases when pressure drops!
+    // Subtle deflation wrinkle creases when pressure drops
     if (pressure < 0.85) {
-      const creaseAlpha = clamp((0.85 - pressure) * 1.1, 0.15, 0.72);
+      const creaseAlpha = clamp((0.85 - pressure) * 0.75, 0.12, 0.45);
       ctx.strokeStyle = `rgba(54, 34, 16, ${creaseAlpha})`;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.3;
       const rx = cfg.balloonRx || 44;
       const ry = cfg.balloonRy || 26;
       for (let c = -2; c <= 2; c++) {
         const cx = c * rx * 0.28;
-        const wob = Math.sin(elapsed * 20 + c * 1.7) * 2.5 * (1 - pressure);
+        const wob = Math.sin(elapsed * 18 + c * 1.7) * 2 * (1 - pressure);
         ctx.beginPath();
-        ctx.moveTo(cx, -ry * 0.55);
-        ctx.quadraticCurveTo(cx + wob + 4, 0, cx - wob, ry * 0.55);
+        ctx.moveTo(cx, -ry * 0.58);
+        ctx.quadraticCurveTo(cx + wob + 3, 0, cx - wob, ry * 0.58);
         ctx.stroke();
       }
     }
 
-    // Localized Jagged Tear Holes, Flapping Cloth Lips & Pressurized Gas Jets!
+    // Clean cartoon jagged rip holes with subtle curled cloth lip (strictly inside balloon!)
     for (let tIdx = 0; tIdx < tears.length; tIdx++) {
       const t = tears[tIdx];
       ctx.save();
       ctx.translate(t.ox, t.oy);
       ctx.rotate(t.angle);
 
-      // 1. Dark hollow jagged rip cavity
-      ctx.fillStyle = '#1f150e';
+      // Dark hollow interior rip
+      ctx.fillStyle = '#251a12';
       ctx.strokeStyle = '#4a311c';
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       for (let k = 0; k < t.pts.length; k++) {
         const pt = t.pts[k];
@@ -1285,56 +1285,75 @@ export function drawEnemyEntity(ctx, e, elapsed, windX) {
       ctx.fill();
       ctx.stroke();
 
-      // 2. Frayed flapping cloth strips around tear perimeter
-      ctx.fillStyle = clothBase;
-      ctx.strokeStyle = INK;
-      ctx.lineWidth = 1.0;
-      for (let f = 0; f < t.flaps.length; f++) {
-        const fl = t.flaps[f];
-        const flapOsc = Math.sin(elapsed * 30 + fl.phase) * 0.42;
-        ctx.save();
-        ctx.rotate(fl.ang + flapOsc);
-        ctx.beginPath();
-        ctx.moveTo(0, -fl.wid * 0.5);
-        ctx.lineTo(fl.len, -fl.wid * 0.15);
-        ctx.lineTo(fl.len * 0.78, fl.wid * 0.45);
-        ctx.lineTo(0, fl.wid * 0.5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
-      ctx.restore();
+      // Subtle peeled-back corner flap hugging the tear edge
+      const fOsc = Math.sin(elapsed * 24 + (t.flapPhase || tIdx)) * 1.2;
+      ctx.fillStyle = isDirigible ? '#e6d5b8' : '#c9a67a';
+      ctx.strokeStyle = '#4a311c';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(-t.len * 0.35, -t.wid * 0.42);
+      ctx.lineTo(t.len * 0.22, -t.wid * 0.48);
+      ctx.lineTo(t.len * 0.05, -t.wid * 0.95 + fOsc);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-      // 3. Translucent hissing gas jet cone shooting outward along tear normal!
+      // Fine corner fabric split lines
+      ctx.strokeStyle = 'rgba(42, 26, 14, 0.72)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(-t.len * 0.45, 0); ctx.lineTo(-t.len * 0.72, -1.8);
+      ctx.moveTo(t.len * 0.45, 0); ctx.lineTo(t.len * 0.72, 1.8);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    if (tears.length === 0 && bRatio < 0.75) {
+      ctx.fillStyle = '#241810';
+      ctx.beginPath();
+      ctx.ellipse(-10, -6, 6, 3.5, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore(); // end interior balloon clip
+
+    // Crisp outer cartoon ink outline on top of all interior details!
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = isDirigible ? 2.0 : 2.2;
+    traceEnvelopePath();
+    ctx.stroke();
+
+    if (isDirigible) {
+      // Spinning rear wooden propeller
+      const propH = bAlive ? (8 + Math.sin(elapsed * 42) * 6) : 9;
+      ctx.strokeStyle = '#6f421a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(cfg.balloonRx + 4, -propH); ctx.lineTo(cfg.balloonRx + 4, propH); ctx.stroke();
+    }
+
+    // Soft translucent hissing gas jet cones outside the clip
+    for (let tIdx = 0; tIdx < tears.length; tIdx++) {
+      const t = tears[tIdx];
       if (pressure > 0.06 || (e.ruptureWhipTimer || 0) > 0) {
-        const jetStrength = Math.max(pressure, (e.ruptureWhipTimer || 0) * 2.1) * t.jetPower;
-        const jetLen = (14 + Math.sin(elapsed * 45 + tIdx * 2) * 5) * jetStrength;
+        const jetStrength = Math.max(pressure, (e.ruptureWhipTimer || 0) * 1.8) * t.jetPower;
+        const jetLen = (12 + Math.sin(elapsed * 40 + tIdx * 2) * 4) * jetStrength;
         const jAng = Math.atan2(t.ny, t.nx);
         ctx.save();
         ctx.translate(t.ox, t.oy);
         ctx.rotate(jAng);
         const jGrad = ctx.createLinearGradient(0, 0, jetLen, 0);
-        jGrad.addColorStop(0, `rgba(255, 252, 240, ${clamp(0.58 * jetStrength, 0, 0.65)})`);
+        jGrad.addColorStop(0, `rgba(255, 253, 245, ${clamp(0.42 * jetStrength, 0, 0.5)})`);
         jGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
         ctx.fillStyle = jGrad;
         ctx.beginPath();
-        ctx.moveTo(0, -2.5);
-        ctx.lineTo(jetLen, -8 * jetStrength);
-        ctx.lineTo(jetLen, 8 * jetStrength);
-        ctx.lineTo(0, 2.5);
+        ctx.moveTo(0, -1.8);
+        ctx.lineTo(jetLen, -5.5 * jetStrength);
+        ctx.lineTo(jetLen, 5.5 * jetStrength);
+        ctx.lineTo(0, 1.8);
         ctx.closePath();
         ctx.fill();
         ctx.restore();
       }
-    }
-
-    // Fallback tear visual if damaged by fire/AoE without direct puncture
-    if (tears.length === 0 && bRatio < 0.75) {
-      ctx.fillStyle = '#241810';
-      ctx.beginPath();
-      ctx.ellipse(-12, -8, 7, 4.5, 0.3, 0, Math.PI * 2);
-      ctx.fill();
     }
     ctx.restore();
 
@@ -1350,44 +1369,52 @@ export function drawEnemyEntity(ctx, e, elapsed, windX) {
       if (c.alive) drawStickmanPirate(ctx, c.ox, c.oy + 10, c.role, c.bandana, c.windup || 0, elapsed);
     }
 
-    // Curved Wooden Boat Gondola
+    // Curved Wooden Boat Gondola (interior clipped so cracks stay cleanly inside!)
+    const traceGondolaPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-36, 4);
+      ctx.lineTo(36, 0);
+      ctx.quadraticCurveTo(38, 22, 18, 25);
+      ctx.lineTo(-20, 25);
+      ctx.quadraticCurveTo(-36, 22, -36, 4);
+      ctx.closePath();
+    };
     const gGrad = ctx.createLinearGradient(0, 0, 0, 28);
     gGrad.addColorStop(0, flash ? '#ffe6c2' : '#c68842');
     gGrad.addColorStop(1, '#7a481a');
     ctx.fillStyle = gGrad;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.moveTo(-36, 4);
-    ctx.lineTo(36, 0);
-    ctx.quadraticCurveTo(38, 22, 18, 25);
-    ctx.lineTo(-20, 25);
-    ctx.quadraticCurveTo(-36, 22, -36, 4);
-    ctx.closePath();
+    traceGondolaPath();
     ctx.fill();
-    ctx.stroke();
 
-    // Wood plank lines & damage cracks on gondola
+    ctx.save();
+    traceGondolaPath();
+    ctx.clip();
     ctx.strokeStyle = 'rgba(65,35,12,0.55)';
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(-33, 12); ctx.lineTo(34, 10);
-    ctx.moveTo(-30, 18); ctx.lineTo(30, 18);
+    ctx.moveTo(-36, 12); ctx.lineTo(36, 10);
+    ctx.moveTo(-34, 18); ctx.lineTo(34, 18);
     ctx.stroke();
 
     if (e.cracks && e.cracks.length > 0) {
-      ctx.strokeStyle = '#261409';
-      ctx.lineWidth = 1.7;
+      ctx.strokeStyle = 'rgba(44, 24, 10, 0.85)';
+      ctx.lineWidth = 1.4;
       for (let c = 0; c < e.cracks.length; c++) {
         const cr = e.cracks[c];
-        const cx = clamp(cr.ox, -28, 28);
-        const cy = clamp(cr.oy, 4, 21);
+        const cx = clamp(cr.ox, -26, 26);
+        const cy = clamp(cr.oy, 6, 20);
         ctx.beginPath();
         ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(cr.ang) * cr.len * 0.6, cy + Math.sin(cr.ang) * cr.len * 0.5);
+        ctx.lineTo(cx + Math.cos(cr.ang) * 8, cy + Math.sin(cr.ang) * 5);
         ctx.stroke();
       }
     }
+    ctx.restore();
+
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.2;
+    traceGondolaPath();
+    ctx.stroke();
 
     // Front-mounted Iron Cannon / Bomb Bay on Gondola
     for (let i = 0; i < e.weapons.length; i++) {

@@ -320,13 +320,19 @@ export function recordBalloonTear(airship, hitX, hitY, projVx = 0, projVy = 0, d
   const ry = airship.cfg.balloonRy || 26;
   const by = airship.y + (airship.cfg.balloonOy || -44);
 
-  // Transform hit point into balloon local frame
+  // Transform hit point into balloon local frame and project STRICTLY inside the ellipse!
   const cosA = Math.cos(-(airship.listAngle || 0));
   const sinA = Math.sin(-(airship.listAngle || 0));
   const dxW = hitX - airship.x;
   const dyW = hitY - by;
-  const ox = clamp(dxW * cosA - dyW * sinA, -rx * 0.82, rx * 0.82);
-  const oy = clamp(dxW * sinA + dyW * cosA, -ry * 0.78, ry * 0.78);
+  let ox = dxW * cosA - dyW * sinA;
+  let oy = dxW * sinA + dyW * cosA;
+  const ellNorm = Math.hypot(ox / Math.max(1, rx), oy / Math.max(1, ry));
+  if (ellNorm > 0.62) {
+    const s = 0.62 / ellNorm;
+    ox *= s;
+    oy *= s;
+  }
 
   // Outward gas-jet normal from balloon center through puncture
   const nLen = Math.hypot(ox / Math.max(1, rx), oy / Math.max(1, ry)) || 1;
@@ -336,46 +342,46 @@ export function recordBalloonTear(airship, hitX, hitY, projVx = 0, projVy = 0, d
   // Slash direction from projectile velocity
   const vLen = Math.hypot(projVx, projVy) || 1;
   const slashAngle = Math.atan2(projVy / vLen, projVx / vLen);
-  const tearLen = clamp(9 + dmgRatio * 24 + Math.random() * 6, 8, 28);
-  const tearWid = clamp(4.5 + dmgRatio * 10 + Math.random() * 3, 4, 14);
 
-  // Build jagged rip polygon offsets (6-8 uneven tear teeth)
-  const pts = [];
-  const segs = 7;
-  for (let i = 0; i < segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    const radScale = 0.65 + Math.random() * 0.65;
-    pts.push({
-      x: Math.cos(a) * tearLen * 0.52 * radScale,
-      y: Math.sin(a) * tearWid * 0.55 * radScale,
-    });
+  // If another tear is already right next to this spot, widen it instead of stacking messy blobs!
+  let tear = null;
+  for (let i = 0; i < airship.balloonTears.length; i++) {
+    const existing = airship.balloonTears[i];
+    if (Math.hypot(existing.ox - ox, existing.oy - oy) < 16) {
+      existing.len = Math.min(18, existing.len + 2.8);
+      existing.wid = Math.min(8.5, existing.wid + 1.4);
+      existing.jetPower = Math.min(1.5, existing.jetPower + 0.25);
+      tear = existing;
+      break;
+    }
   }
 
-  // Attached flapping cloth shreds around tear rim
-  const flaps = [];
-  const flapCount = dmgRatio > 0.35 ? 3 : 2;
-  for (let f = 0; f < flapCount; f++) {
-    flaps.push({
-      ang: (Math.random() - 0.5) * Math.PI * 1.6,
-      len: 7 + Math.random() * 10,
-      wid: 3 + Math.random() * 3.5,
-      phase: Math.random() * Math.PI * 2,
-    });
+  if (!tear) {
+    const tearLen = clamp(7 + dmgRatio * 9 + Math.random() * 2.5, 6.5, 15);
+    const tearWid = clamp(2.8 + dmgRatio * 4 + Math.random() * 1.2, 2.6, 6.5);
+    const pts = [];
+    const segs = 6;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const radScale = 0.78 + Math.random() * 0.34;
+      pts.push({
+        x: Math.cos(a) * tearLen * 0.5 * radScale,
+        y: Math.sin(a) * tearWid * 0.5 * radScale,
+      });
+    }
+    tear = {
+      ox, oy, nx, ny,
+      angle: slashAngle + (Math.random() - 0.5) * 0.35,
+      len: tearLen,
+      wid: tearWid,
+      pts,
+      flapPhase: Math.random() * Math.PI * 2,
+      jetPower: clamp(0.45 + dmgRatio * 0.9, 0.45, 1.35),
+      age: 0,
+    };
+    if (airship.balloonTears.length >= 4) airship.balloonTears.shift();
+    airship.balloonTears.push(tear);
   }
-
-  const tear = {
-    ox, oy, nx, ny,
-    angle: slashAngle + (Math.random() - 0.5) * 0.45,
-    len: tearLen,
-    wid: tearWid,
-    pts,
-    flaps,
-    jetPower: clamp(0.45 + dmgRatio * 1.1, 0.45, 1.4),
-    age: 0,
-  };
-
-  if (airship.balloonTears.length >= 6) airship.balloonTears.shift();
-  airship.balloonTears.push(tear);
 
   // Immediate Newton's 3rd-law puncture recoil & rotational kick!
   const kick = clamp(45 + dmgRatio * 95, 35, 130);
