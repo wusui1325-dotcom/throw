@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>THROW — 無限散射三石解壓版 (Day 80)</title>
+  <meta name="description" content="THROW 海盜圍城解壓版：恆定 Day 80、敵人數量與速度 ×3、不停止衝鋒、無限散射三石、點擊自動計算彈道落點即刻開火！" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Ccircle cx='16' cy='20' r='11' fill='%2332373e' stroke='%2314171a' stroke-width='2.2'/%3E%3Cpath d='M23 9c2.5-2.5 5-3 7.5-1.5' fill='none' stroke='%23c78e46' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='30.5' cy='7.5' r='3.6' fill='%23ff9f1c'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css?v=5.0" />
+  <style>
+    #gameCanvas {
+      cursor: crosshair;
+    }
+    .mode-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #ff7043, #d84315);
+      color: #fff8e1;
+      font-size: 11px;
+      font-weight: 900;
+      letter-spacing: 0.03em;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
+      white-space: nowrap;
+    }
+    .wood-btn.back-link {
+      text-decoration: none;
+    }
+    .ammo-bar .ammo-orb.infinite-only {
+      cursor: default;
+    }
+    .ammo-bar .ammo-orb.infinite-only .orb-badge {
+      background: linear-gradient(180deg, #ffca28, #f57c00);
+      color: #2b1808;
+      font-size: 13px;
+      font-weight: 900;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Top-Left: Infinite Scatter Three-Stone Only -->
+    <div id="projectileDock" class="ammo-bar" aria-label="無限散射三石"></div>
+
+    <!-- Top-Center: Constant Day 80 Wave HUD -->
+    <div id="topCenterHud" class="top-center-hud">
+      <div class="day-widget" title="恆定 Day 80 無限解壓模式">
+        <span class="day-castle-ico" id="dayIcon" data-icon="castleDay"></span>
+        <div class="day-progress-col">
+          <div class="day-head-row">
+            <span id="dayText" class="day-title">Day 80</span>
+            <span class="mode-badge">解壓 ×3</span>
+            <span class="enemy-cap-chip" title="場上海盜數 / 上限">
+              <span class="mini-ico" data-icon="skull"></span>
+              <span id="enemyCapText">0/39</span>
+            </span>
+          </div>
+          <div class="day-bar-track">
+            <div id="dayBarFill" class="day-bar-fill" style="width:100%"></div>
+            <span id="daySword" class="day-sword" data-icon="sword" style="left:100%"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="sub-telemetry">
+        <div class="wood-pill" id="towerPill" title="黃金傳奇要塞 · 敵人抵達即失敗">
+          <span class="ico" id="towerTierIcon"></span>
+          <span id="towerTierBadge" class="stat-val">黃金傳奇要塞</span>
+        </div>
+        <div class="wood-pill" id="weatherPill" title="天氣與海風方向">
+          <span class="ico" id="weatherIcon" data-icon="weather_mist"></span>
+          <span id="weatherText" class="stat-val">晨霧 ←</span>
+        </div>
+        <div class="wood-pill" title="擊沉海盜數">
+          <span class="ico" data-icon="skull"></span>
+          <span id="killText" class="stat-val">0</span>
+        </div>
+        <div class="wood-pill hide-xs" title="存活時間">
+          <span class="ico" data-icon="clock"></span>
+          <span id="timeText" class="stat-val">00:00</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top-Right: Speed, Sound, Pause & Return to Main (Shop & Skills Disabled) -->
+    <div id="topRightHud" class="top-right-hud">
+      <div class="utility-row">
+        <a href="/" class="wood-btn back-link" title="返回原版海盜圍城">
+          <span class="ico" data-icon="castleDay"></span>
+          <span class="btn-label">原版</span>
+        </a>
+
+        <button id="speedBtn" class="wood-btn" title="切換 1× / 2× / 3× 倍速 [F]">
+          <span class="ico" data-icon="speed"></span>
+          <span id="speedText" class="stat-val">1×</span>
+        </button>
+
+        <button id="soundBtn" class="wood-circle-btn" title="音效開關 [M]" aria-label="音效">
+          <span class="ico" data-icon="soundOn"></span>
+        </button>
+
+        <button id="pauseBtn" class="pause-wood-orb" title="暫停 / 繼續 [P]" aria-label="暫停">
+          <span class="ico" data-icon="pause"></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Floating Combat Status Banners -->
+    <div id="comboBanner" class="combo-banner hidden">
+      <span class="ico" data-icon="combo"></span>
+      <span id="comboText">2 連擊</span>
+      <div class="banner-track"><div id="comboFill" class="banner-fill"></div></div>
+    </div>
+
+    <div id="rushBanner" class="rush-banner hidden">
+      <span class="ico" data-icon="rush"></span>
+      <span>海灣清場加速 ×2.5</span>
+      <div class="banner-track"><div id="rushFill" class="banner-fill"></div></div>
+    </div>
+
+    <!-- Control Hint -->
+    <div id="controlHint" class="control-hint">
+      <span>點哪就射哪（自動算好拋物線與落點）· 長按可連發 · 無限散射三石 · 敵人衝到塔樓即失敗！</span>
+    </div>
+
+    <!-- Pause Modal -->
+    <div id="pauseModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-panel compact-panel">
+        <div class="compact-badge" data-icon="castleDay"></div>
+        <h2>戰場已暫停</h2>
+        <p class="modal-sub">恆定 Day 80 · 無限散射三石解壓版</p>
+        <div class="modal-actions">
+          <button id="resumeBtn" class="cta-btn primary">
+            <span class="ico" data-icon="play"></span>
+            <span>繼續狂轟</span>
+          </button>
+          <button id="pauseRestartBtn" class="cta-btn secondary">
+            <span class="ico" data-icon="restart"></span>
+            <span>重新開始</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Game Over Modal -->
+    <div id="gameOverModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-panel compact-panel">
+        <div class="compact-badge danger" data-icon="skull"></div>
+        <h2>防線突破</h2>
+        <p id="gameOverReason" class="modal-sub">海盜衝抵了塔樓防線！</p>
+        <div class="summary-grid">
+          <div class="summary-card">
+            <span class="ico" data-icon="clock"></span>
+            <span class="summary-label">存活時間</span>
+            <strong id="finalTime">00:00</strong>
+          </div>
+          <div class="summary-card">
+            <span class="ico" data-icon="castleDay"></span>
+            <span class="summary-label">恆定難度</span>
+            <strong id="finalIntensity">Day 80 ×3</strong>
+          </div>
+          <div class="summary-card">
+            <span class="ico" data-icon="skull"></span>
+            <span class="summary-label">擊沉海盜</span>
+            <strong id="finalKills">0</strong>
+          </div>
+          <div class="summary-card">
+            <span class="ico" data-icon="combo"></span>
+            <span class="summary-label">最高連擊</span>
+            <strong id="finalCombo">0</strong>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button id="restartBtn" class="cta-btn primary">
+            <span class="ico" data-icon="restart"></span>
+            <span>再爽一局</span>
+          </button>
+          <a href="/" class="cta-btn secondary" style="text-decoration:none;">
+            <span class="ico" data-icon="castleDay"></span>
+            <span>返回原版</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/infinite-3-stone/game_infinite3.js?v=1.0"></script>
+</body>
+</html>
