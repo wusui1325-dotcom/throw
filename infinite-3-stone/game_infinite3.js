@@ -1,6 +1,6 @@
 // ============================================================
 // THROW — Infinite 3-Stone Stress-Relief Edition (Day 80 ×3)
-// Constant Day 80 · 3x Enemy Count & Speed · Nonstop Rush
+// Constant Day 80 · 3x Enemy Count (1x Speed) · Nonstop Rush
 // Reaching Tower = Defeat · Infinite Scatter 3-Stone (Lv.11)
 // Golden Legendary Fortress · Triple Royal Naval Cannon
 // Workshop: Power 31 / Reload 20 / Greed 25 / Plating 21
@@ -30,7 +30,7 @@ import {
 } from '../damage.js?v=5.0';
 import {
   pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.0';
+} from './enemy_ai_rush.js?v=1.1';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -45,7 +45,7 @@ import {
 // Fixed Stress-Relief Mode Constants (Matched to User Screenshots)
 const FIXED_DAY = 80;
 const ENEMY_COUNT_MULT = 3;
-const ENEMY_SPEED_MULT = 3;
+const ENEMY_SPEED_MULT = 1;
 const FIXED_TOWER_TIER = 14;         // 黃金傳奇要塞
 const FIXED_LAUNCHER = 'tricannon';  // 三聯皇家艦砲
 const FIXED_TRIPLE_LEVEL = 11;       // 散射三石 Lv.11 (威力 10.1K)
@@ -612,7 +612,7 @@ function spawnEnemy(forceType = null, originX = null) {
     hp: maxHp,
     maxHp,
     armor: Math.round(cfg.armor * (1 + (day - 1) * 0.14)),
-    speed: cfg.speed * baseSpeedScale * ENEMY_SPEED_MULT, // 3x SPEED!
+    speed: cfg.speed * baseSpeedScale * ENEMY_SPEED_MULT, // 1x normal Day 80 speed
     damage: Math.round(cfg.damage * dmgScale),
     bounty: Math.round(cfg.bounty * bountyScale),
     stopX: L.towerX,

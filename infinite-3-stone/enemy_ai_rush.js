@@ -1,7 +1,7 @@
 // ============================================================
 // THROW — Infinite 3-Stone Stress-Relief Mode Rush AI
 // Enemies NEVER stop to attack or heal; they charge straight
-// toward the tower at 3x speed. Reaching the tower = defeat!
+// toward the tower at normal speed. Reaching the tower = defeat!
 // ============================================================
 
 import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.0';
