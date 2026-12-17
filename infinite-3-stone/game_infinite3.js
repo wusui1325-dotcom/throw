@@ -30,7 +30,13 @@ import {
 } from '../damage.js?v=5.0';
 import {
   getRushAirBand, pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.4';
+} from './enemy_ai_rush.js?v=1.5';
+import {
+  INF_EXTRA_ENEMIES, CARRIER_SQUADRON_POOL,
+} from './inf_entities.js?v=1.5';
+import {
+  drawInfSpecialEntity, drawSeaFirepowerZones,
+} from './inf_renderer.js?v=1.5';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -51,6 +57,8 @@ const FIXED_LAUNCHER = 'tricannon';  // 三聯皇家艦砲
 const FIXED_TRIPLE_LEVEL = 11;       // 散射三石 Lv.11 (威力 10.1K)
 const FIXED_FORGE = { power: 31, reload: 20, greed: 25, plating: 21 };
 const FIXED_ADDONS = { ballista: 0, aa: 0, magnet: 0, repairbot: 0, mortar: 0, stabilizer: 0 };
+const BOSS_CYCLE_SEC = 120; // Every 2 minutes -> Aircraft Carrier Boss Time!
+const ALL_ENEMY_TYPES = { ...ENEMY_TYPES, ...INF_EXTRA_ENEMIES };
 
 function distSq(x1, y1, x2, y2) {
   const dx = x1 - x2;
@@ -73,6 +81,13 @@ const dom = {
   dayIcon: document.getElementById('dayIcon'),
   dayText: document.getElementById('dayText'),
   enemyCapText: document.getElementById('enemyCapText'),
+  firepowerBadge: document.getElementById('firepowerBadge'),
+  bossProgressBar: document.getElementById('bossProgressBar'),
+  bossBarLabel: document.getElementById('bossBarLabel'),
+  bossBarValue: document.getElementById('bossBarValue'),
+  bossBarFill: document.getElementById('bossBarFill'),
+  bossShieldTrack: document.getElementById('bossShieldTrack'),
+  bossShieldFill: document.getElementById('bossShieldFill'),
   towerTierIcon: document.getElementById('towerTierIcon'),
   towerTierBadge: document.getElementById('towerTierBadge'),
   weatherIcon: document.getElementById('weatherIcon'),
@@ -192,10 +207,10 @@ function hydrateStaticIcons() {
 function getInfiniteCaps() {
   const base = getEnemyCaps(FIXED_DAY, L.isPortrait);
   return {
-    totalMax: base.totalMax * ENEMY_COUNT_MULT,
-    airMax: base.airMax * ENEMY_COUNT_MULT,
-    seaMax: base.seaMax * ENEMY_COUNT_MULT,
-    bossMax: base.bossMax * ENEMY_COUNT_MULT,
+    totalMax: base.totalMax * ENEMY_COUNT_MULT + 20,
+    airMax: base.airMax * ENEMY_COUNT_MULT + 10,
+    seaMax: base.seaMax * ENEMY_COUNT_MULT + 15,
+    bossMax: 1,
   };
 }
 
@@ -292,9 +307,13 @@ function createInitialState() {
     plumes: [],
     ripples: [],
     clickPings: [],
-    // Spawning
+    // Spawning & 2-Minute Boss Cycle
     spawnTimer: 0.15,
-    bossTimer: 26,
+    bossCycleElapsed: 0,
+    bossActive: false,
+    bossEntityId: null,
+    preBossWeatherIdx: 1,
+    firepowerMult: 1,
     hasSpawnedAny: false,
     rushTimer: 0,
     rushMax: 2.2,
@@ -305,8 +324,9 @@ function createInitialState() {
     towerFlash: 0,
     catapultRecoil: 0,
     hintDismissed: false,
-    // Point-and-Click Auto-Ballistic Aiming
+    // Point-and-Click Auto-Ballistic Aiming (Single Active Pointer Only!)
     aiming: false,
+    activePointerId: null,
     pointerHeld: false,
     pointerInside: false,
     holdFireTimer: 0,
@@ -360,6 +380,24 @@ function getHoldFireInterval() {
   const def = getTripleDef();
   const baseReload = def.reload * getForgeReloadMult(state.forge.reload); // ~0.279s at Lv.20
   return Math.max(0.14, baseReload * 0.62); // Snappy ~0.17s continuous barrage while held
+}
+// 3-Stage Sea Firepower Escalation (Real-time, applies to both clicks & auto-fire!)
+function computeLiveFirepowerMult() {
+  const seaLeft = L.towerX + L.towerW * 0.5 + 10;
+  const seaW = Math.max(120, L.worldW - seaLeft);
+  const z1Boundary = seaLeft + seaW / 3;
+  const z2Boundary = seaLeft + (seaW * 2) / 3;
+
+  let minX = Infinity;
+  for (let i = 0; i < state.enemies.length; i++) {
+    const e = state.enemies[i];
+    if (e.dead || e.crashing || e.cfg.isEscort || e.cfg.isBossCarrier) continue;
+    const frontX = e.x - e.cfg.width * 0.42;
+    if (frontX < minX) minX = frontX;
+  }
+  if (minX === Infinity || minX >= z2Boundary) return 1;
+  if (minX >= z1Boundary) return 2;
+  return 3;
 }
 
 // High-precision shooting-method ballistic solver (converges < 0.5px under drag + wind + gravity,
@@ -605,25 +643,30 @@ function getActiveDomainCounts() {
   return { total, air, sea, boss };
 }
 
-function spawnEnemy(forceType = null, originX = null) {
+function spawnEnemy(forceType = null, originX = null, originY = null, bypassCap = false) {
   const day = FIXED_DAY;
   const caps = getInfiniteCaps();
   const counts = getActiveDomainCounts();
 
-  if (!forceType && counts.total >= caps.totalMax) return null;
-  if (forceType === 'dreadnought' && counts.boss >= caps.bossMax) return null;
-  if (forceType && forceType !== 'dreadnought' && counts.total >= caps.totalMax) return null;
+  if (!bypassCap) {
+    if (!forceType && counts.total >= caps.totalMax) return null;
+    if (forceType && counts.total >= caps.totalMax) return null;
+  }
 
   let typeKey = forceType;
   if (!typeKey) {
     const pool = [];
     let totalW = 0;
-    for (const [k, cfg] of Object.entries(ENEMY_TYPES)) {
+    for (const [k, cfg] of Object.entries(ALL_ENEMY_TYPES)) {
       if (cfg.boss || cfg.weight <= 0 || day < cfg.minDay) continue;
       if (cfg.air && counts.air >= caps.airMax) continue;
       if (!cfg.air && counts.sea >= caps.seaMax) continue;
-      pool.push({ k, w: cfg.weight });
-      totalW += cfg.weight;
+      // Boost iron-cage canopy ship ratio (鐵骨架罩船) in Infinite 3-Stone mode!
+      let w = cfg.weight;
+      if (k === 'shieldGalley') w = 5.0;
+      else if (k === 'ironclad') w = 4.0;
+      pool.push({ k, w });
+      totalW += w;
     }
     if (pool.length === 0) return null;
     let r = Math.random() * totalW;
@@ -634,14 +677,15 @@ function spawnEnemy(forceType = null, originX = null) {
     }
   }
 
-  const cfg = ENEMY_TYPES[typeKey];
+  const cfg = ALL_ENEMY_TYPES[typeKey];
+  if (!cfg) return null;
   const hpScale = getEnemyHpScale(day);
   const dmgScale = getEnemyDmgScale(day);
   const bountyScale = getBountyScale(day);
   const baseSpeedScale = (1 + Math.min(0.45, (day - 1) * 0.025)) * (L.isPortrait ? 0.76 : 1.0);
 
   const maxHp = Math.round(cfg.hp * hpScale);
-  const spawnY = pickRushSpawnY(cfg, L);
+  const spawnY = originY !== null ? originY : pickRushSpawnY(cfg, L);
   const maxBalloonHp = cfg.hasBalloon ? Math.round(cfg.balloonHp * hpScale) : 0;
 
   const weapons = (cfg.weapons || []).map((w) => ({
@@ -688,8 +732,19 @@ function spawnEnemy(forceType = null, originX = null) {
     maxBalloonHp,
     sailHp: cfg.hasSail ? Math.round(cfg.sailHp * hpScale) : 0,
     shieldHp: cfg.hasShield ? Math.round(cfg.shieldHp * hpScale) : 0,
+    maxShieldHp: cfg.hasShield ? Math.round(cfg.shieldHp * hpScale) : 0,
     crashing: false,
     descendingToTower: false,
+    // Aircraft Carrier Boss mechanisms & Escort state
+    carrierArrived: false,
+    carrierLaunchTimer: 0,
+    carrierLaunchCooldown: 7.0,
+    carrierShieldRetracted: false,
+    carrierShieldAnim: 1.0,
+    carrierHasLaunchedOnce: false,
+    sq1Released: false,
+    sq2Released: false,
+    escortReachedFront: false,
     balloonTears: [],
     brokenRopes: [false, false, false, false],
     gasPressure: 1.0,
@@ -865,21 +920,37 @@ function sinkEnemyShip(enemy, splitSnap = false) {
   } else if (splitSnap && !enemy.cfg.air) {
     addPopup(enemy.x, enemy.y - enemy.cfg.height - 40, '龍骨砸斷沉沒！', '#fff7d6', 14);
     spawnDebris(enemy.x, enemy.y - 12, 8, enemy.cfg.wood ? '#b87634' : '#7b8794', 0);
+  } else if (enemy.cfg.isBossCarrier) {
+    spawnExplosion(enemy.x, enemy.y - 36, 210, true);
+    spawnDebris(enemy.x, enemy.y - 24, 18, '#4a5562', 0);
+    // End Boss Time & restore weather + reset 2-minute cycle!
+    state.bossActive = false;
+    state.bossEntityId = null;
+    state.bossCycleElapsed = 0;
+    state.weatherIdx = state.preBossWeatherIdx !== undefined ? state.preBossWeatherIdx : 1;
+    const w = WEATHER_STATES[state.weatherIdx] || WEATHER_STATES[1];
+    state.targetWindX = w.wind;
+    state.weatherTimer = 32;
+    state.spawnTimer = 0.8;
   } else if (enemy.cfg.boss) {
-    addPopup(enemy.x, enemy.y - 105, '擊沉黑鬍子海盜旗艦！！', '#ffd54f', 19);
     spawnExplosion(enemy.x, enemy.y - 24, 155, true);
   }
 
-  if (state.sinking.length >= 16) state.sinking.shift();
-  state.sinking.push({
-    x: enemy.x, y: enemy.y, cfg: enemy.cfg, type: enemy.type,
-    split: splitSnap && !enemy.cfg.air, splitGap: 0,
-    tilt: enemy.listAngle, tiltDir: enemy.listDir || 1,
-    vy: enemy.cfg.air ? 95 : 24, alpha: 1, life: 1.45,
-  });
+  if (!INF_EXTRA_ENEMIES[enemy.type]) {
+    if (state.sinking.length >= 16) state.sinking.shift();
+    state.sinking.push({
+      x: enemy.x, y: enemy.y, cfg: enemy.cfg, type: enemy.type,
+      split: splitSnap && !enemy.cfg.air, splitGap: 0,
+      tilt: enemy.listAngle, tiltDir: enemy.listDir || 1,
+      vy: enemy.cfg.air ? 95 : 24, alpha: 1, life: 1.45,
+    });
+  }
 
   if (!enemy.cfg.air) {
     spawnWaterSplash(enemy.x, splitSnap ? 1.4 : 0.85);
+  } else if (enemy.cfg.isAircraft) {
+    spawnDebris(enemy.x, enemy.y, enemy.type === 'droneUnit' ? 4 : 9, '#5a6673', 0);
+    spawnExplosion(enemy.x, enemy.y, enemy.type === 'heavyBomber' ? 110 : enemy.type === 'droneUnit' ? 38 : 68, true);
   } else {
     spawnClothShreds(enemy.x, enemy.y + (enemy.cfg.balloonOy || -44), 10, enemy.type === 'bomberBalloon', 0, -55);
     spawnDebris(enemy.x, enemy.y + 6, 8, '#8b5a2b', 0);
@@ -890,10 +961,9 @@ function sinkEnemyShip(enemy, splitSnap = false) {
   for (let i = 0; i < state.enemies.length; i++) {
     if (!state.enemies[i].dead) { anyAlive = true; break; }
   }
-  if (state.hasSpawnedAny && !anyAlive) {
+  if (state.hasSpawnedAny && !anyAlive && !state.bossActive) {
     state.rushTimer = state.rushMax;
     state.spawnTimer = Math.min(state.spawnTimer, 0.15);
-    addPopup(L.worldW * 0.5, 168, '海灣清場！下一波加速逼近', '#fff7d6', 17);
   }
 }
 
@@ -952,12 +1022,14 @@ function resolveSweptProjectileEnemy(p, enemy) {
     }
   }
 
-  // 3. IRON-SHIELD CANOPY
-  if (enemy.cfg.hasShield && enemy.shieldHp > 0) {
-    const minX = enemy.x - enemy.cfg.width * 0.5;
-    const maxX = enemy.x + enemy.cfg.width * 0.26;
-    const minY = enemy.y - enemy.cfg.height - 42;
-    const maxY = enemy.y - enemy.cfg.height - 6;
+  // 3. IRON-SHIELD CANOPY (including Carrier Boss Retractable Special Iron Cage!)
+  const carrierShieldActive = enemy.cfg.isBossCarrier ? (!enemy.carrierShieldRetracted && (enemy.carrierShieldAnim ?? 1) > 0.25) : true;
+  if (enemy.cfg.hasShield && enemy.shieldHp > 0 && carrierShieldActive) {
+    const isCarrier = !!enemy.cfg.isBossCarrier;
+    const minX = isCarrier ? (enemy.x - enemy.cfg.width * 0.5 - 22) : (enemy.x - enemy.cfg.width * 0.5);
+    const maxX = isCarrier ? (enemy.x + enemy.cfg.width * 0.5 + 22) : (enemy.x + enemy.cfg.width * 0.26);
+    const minY = isCarrier ? (enemy.y - enemy.cfg.height - 76) : (enemy.y - enemy.cfg.height - 42);
+    const maxY = isCarrier ? (enemy.y + 8) : (enemy.y - enemy.cfg.height - 6);
     const hit = sweepSegmentAABB(x0, y0, x1, y1, minX, minY, maxX, maxY, p.r);
     if (hit) {
       p.x = hit.ix; p.y = hit.iy;
@@ -1054,8 +1126,12 @@ function resolveSweptProjectileEnemy(p, enemy) {
 
   // 7. MAIN HULL / GONDOLA COLLISION
   const halfW = enemy.cfg.width * 0.5;
-  const minY = enemy.cfg.air ? (enemy.y - 6) : (enemy.y - enemy.cfg.height - 14);
-  const maxY = enemy.cfg.air ? (enemy.y + 28) : (enemy.y + 8);
+  const minY = enemy.cfg.isAircraft
+    ? (enemy.y - enemy.cfg.height * 0.65)
+    : (enemy.cfg.air ? (enemy.y - 6) : (enemy.y - enemy.cfg.height - 14));
+  const maxY = enemy.cfg.isAircraft
+    ? (enemy.y + enemy.cfg.height * 0.65)
+    : (enemy.cfg.air ? (enemy.y + 28) : (enemy.y + 8));
   const hit = sweepSegmentAABB(x0, y0, x1, y1, enemy.x - halfW, minY, enemy.x + halfW, maxY, p.r);
   if (!hit) return 'miss';
 
@@ -1139,6 +1215,33 @@ function resolveSweptProjectileEnemy(p, enemy) {
   return 'remove';
 }
 
+function launchCarrierSquadron(carrier, sqNum) {
+  const { minY, maxY } = getRushAirBand(L);
+  const deckX = carrier.x - carrier.cfg.width * 0.38;
+  const deckY = carrier.y - carrier.cfg.height - 14;
+  // Each squadron contains 3 random aircraft types!
+  for (let slot = 0; slot < 3; slot++) {
+    const pick = CARRIER_SQUADRON_POOL[Math.floor(Math.random() * CARRIER_SQUADRON_POOL.length)];
+    const targetCruiseY = minY + Math.random() * (maxY - minY);
+    if (pick === 'droneUnit') {
+      // 3 drones count as 1 aircraft type (tight V-formation!)
+      const offsets = [
+        { dx: 0, dy: 0 },
+        { dx: 24, dy: -16 },
+        { dx: 24, dy: 16 },
+      ];
+      for (let d = 0; d < offsets.length; d++) {
+        const unit = spawnEnemy('droneUnit', deckX + offsets[d].dx, deckY + offsets[d].dy, true);
+        if (unit) unit.cruiseY = clamp(targetCruiseY + offsets[d].dy, minY, maxY);
+      }
+    } else {
+      const unit = spawnEnemy(pick, deckX + slot * 16, deckY - slot * 8, true);
+      if (unit) unit.cruiseY = targetCruiseY;
+    }
+  }
+  spawnParticles(deckX, deckY, 10, { color: '#ffe082', speed: 120, gravity: -40, size: 3.8, life: 0.36 });
+}
+
 const aiFx = {
   spawnParticles,
   spawnClothShreds,
@@ -1146,6 +1249,7 @@ const aiFx = {
   addPopup,
   playBalloonPop: () => sound.playBalloonPop(),
   onBalloonRupture,
+  launchCarrierSquadron,
   damageEnemyHull,
   sinkEnemyShip,
   onEnemyReachedTower: (enemy) => {
@@ -1180,19 +1284,23 @@ function fireAtPoint(tx, ty) {
 
   const baseVx = sol.vx * ln.speedMult;
   const baseVy = sol.vy * ln.speedMult;
-  // Scatter 3-stone (3) + Triple Royal Naval Cannon extraShots (+2) = 5 stones per click!
-  const totalVolley = 3 + ln.extraShots;
+  // Real-time 3-Stage Sea Firepower Escalation: 1x (Right) -> 2x (Mid) -> 3x (Left)!
+  const fpMult = computeLiveFirepowerMult();
+  state.firepowerMult = fpMult;
+  const baseVolley = 3 + ln.extraShots; // 5 stones base
+  const totalVolley = baseVolley * fpMult; // 5 / 10 / 15 parallel stones!
 
-  // Keep projectile pool bounded for silky 60fps during rapid spam clicking
-  if (state.playerProjs.length + totalVolley > 180) {
-    state.playerProjs.splice(0, state.playerProjs.length + totalVolley - 180);
+  // Keep projectile pool bounded for silky 60fps even at 3x parallel firepower
+  if (state.playerProjs.length + totalVolley > 320) {
+    state.playerProjs.splice(0, state.playerProjs.length + totalVolley - 320);
   }
 
   for (let k = 0; k < totalVolley; k++) {
-    const frac = k / (totalVolley - 1) - 0.5;
-    // Center stone (frac = 0) hits the exact clicked pixel; outer stones form a wide shotgun-like scatter fan!
-    const jitterVx = frac === 0 ? 0 : (Math.random() - 0.5) * 24;
-    const jitterVy = frac === 0 ? 0 : (Math.random() - 0.5) * 28;
+    const frac = totalVolley > 1 ? (k / (totalVolley - 1) - 0.5) : 0;
+    const isCenter = Math.abs(frac) < 0.001;
+    // Center stone hits exact clicked pixel; parallel streams fan out cleanly!
+    const jitterVx = isCenter ? 0 : (Math.random() - 0.5) * (24 + (fpMult - 1) * 14);
+    const jitterVy = isCenter ? 0 : (Math.random() - 0.5) * (28 + (fpMult - 1) * 14);
     const spreadVx = baseVx * (1 + frac * 0.26) + jitterVx;
     const spreadVy = baseVy * (1 + frac * 0.18) + frac * 145 + jitterVy;
     state.playerProjs.push({
@@ -1243,14 +1351,18 @@ function stepProjectilesPhysics(dt) {
       stepBallistic(p, effWind, effGrav, subDt);
 
       let removed = false;
-      for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
-        const e = state.enemies[eIdx];
-        if (e.dead || p.hitIds.has(e.id)) continue;
-        const res = resolveSweptProjectileEnemy(p, e);
-        if (res === 'remove') {
-          state.playerProjs.splice(i, 1);
-          removed = true;
-          break;
+      // Check Escort Jets first so they can actively body-block projectiles for allied aircraft!
+      for (let pass = 0; pass < 2 && !removed; pass++) {
+        const wantEscort = pass === 0;
+        for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
+          const e = state.enemies[eIdx];
+          if (e.dead || p.hitIds.has(e.id) || (!!e.cfg.isEscort) !== wantEscort) continue;
+          const res = resolveSweptProjectileEnemy(p, e);
+          if (res === 'remove') {
+            state.playerProjs.splice(i, 1);
+            removed = true;
+            break;
+          }
         }
       }
       if (removed) continue;
@@ -1301,28 +1413,62 @@ function update(dt) {
 
   state.elapsed += dt;
 
-  // Continuous hold-to-fire barrage
-  if (state.pointerHeld) {
-    state.holdFireTimer -= dt;
-    if (state.holdFireTimer <= 0) {
-      state.holdFireTimer = getHoldFireInterval();
-      fireAtPoint(state.pointerWorldX, state.pointerWorldY);
+  // Real-time 3-Stage Sea Firepower Tier
+  state.firepowerMult = computeLiveFirepowerMult();
+
+  // Strict single-channel fire cooldown (prevents multi-finger/tap concurrency exploits)
+  if (state.holdFireTimer > 0) {
+    state.holdFireTimer = Math.max(0, state.holdFireTimer - dt);
+  }
+  if (state.pointerHeld && state.holdFireTimer <= 0) {
+    state.holdFireTimer = getHoldFireInterval();
+    fireAtPoint(state.pointerWorldX, state.pointerWorldY);
+  }
+
+  // 2-Minute Boss Cycle -> Aircraft Carrier Boss Time (Forced Storm, Zero Natural Spawns!)
+  if (!state.bossActive) {
+    state.bossCycleElapsed += dt;
+    if (state.bossCycleElapsed >= BOSS_CYCLE_SEC) {
+      state.bossActive = true;
+      state.bossCycleElapsed = BOSS_CYCLE_SEC;
+      state.preBossWeatherIdx = state.weatherIdx;
+      // Force Storm Weather (暴雨) during Boss Time!
+      state.weatherIdx = 3;
+      state.targetWindX = WEATHER_STATES[3].wind;
+      state.lightningFlash = 0.3;
+      const boss = spawnEnemy('aircraftCarrier', L.worldW + 135, L.seaY, true);
+      if (boss) state.bossEntityId = boss.id;
+    }
+  } else {
+    // Keep Storm Weather locked throughout Boss Time
+    if (state.weatherIdx !== 3) {
+      state.weatherIdx = 3;
+      state.targetWindX = WEATHER_STATES[3].wind;
+    }
+    const boss = state.bossEntityId ? state.enemyMap.get(state.bossEntityId) : null;
+    if (!boss || boss.dead) {
+      state.bossActive = false;
+      state.bossEntityId = null;
+      state.bossCycleElapsed = 0;
+      state.weatherIdx = state.preBossWeatherIdx !== undefined ? state.preBossWeatherIdx : 1;
+      state.targetWindX = (WEATHER_STATES[state.weatherIdx] || WEATHER_STATES[1]).wind;
     }
   }
 
-  // Weather & Wind Cycle (auto-ballistics automatically compensates!)
-  state.weatherTimer -= dt;
-  if (state.weatherTimer <= 0) {
-    state.weatherIdx = (state.weatherIdx + 1) % WEATHER_STATES.length;
-    const w = WEATHER_STATES[state.weatherIdx];
-    const dir = w.id === 'wind' && Math.random() < 0.35 ? -1 : 1;
-    state.targetWindX = w.wind * dir;
-    state.weatherTimer = 36;
-    addPopup(L.worldW * 0.5, 168, `海象變化：${w.name}`, '#fff7d6', 16);
+  // Weather & Wind Cycle (paused & forced to Storm during Boss Time!)
+  if (!state.bossActive) {
+    state.weatherTimer -= dt;
+    if (state.weatherTimer <= 0) {
+      state.weatherIdx = (state.weatherIdx + 1) % WEATHER_STATES.length;
+      const w = WEATHER_STATES[state.weatherIdx];
+      const dir = w.id === 'wind' && Math.random() < 0.35 ? -1 : 1;
+      state.targetWindX = w.wind * dir;
+      state.weatherTimer = 36;
+    }
   }
   state.windX += (state.targetWindX - state.windX) * Math.min(1, dt * 1.4);
   const isRaining = WEATHER_STATES[state.weatherIdx].rain > 0;
-  if (isRaining && Math.random() < dt * 0.11) state.lightningFlash = 0.22;
+  if (isRaining && Math.random() < dt * 0.14) state.lightningFlash = 0.24;
   if (state.lightningFlash > 0) state.lightningFlash = Math.max(0, state.lightningFlash - dt);
 
   if (state.comboTimer > 0) { state.comboTimer -= dt; if (state.comboTimer <= 0) resetCombo(); }
@@ -1332,27 +1478,20 @@ function update(dt) {
   const rushMult = state.rushTimer > 0 ? 2.5 : 1.0;
   if (state.rushTimer > 0) state.rushTimer = Math.max(0, state.rushTimer - dt);
 
-  // 3x Wave Spawner (Constant Day 80!)
-  const baseInterval = 1.25 / ENEMY_COUNT_MULT; // ~0.417s
-  state.spawnTimer -= dt * rushMult;
-  if (state.spawnTimer <= 0) {
-    const caps = getInfiniteCaps();
-    const counts = getActiveDomainCounts();
-    if (counts.total < caps.totalMax) {
-      const burst = Math.random() < 0.45 ? 2 : 1;
-      for (let b = 0; b < burst; b++) spawnEnemy();
-      state.spawnTimer = baseInterval * (0.72 + Math.random() * 0.48);
-    } else {
-      state.spawnTimer = 0.25;
-    }
-  }
-
-  // Periodic Blackbeard Flagship (Day 80 Boss!)
-  state.bossTimer -= dt;
-  if (state.bossTimer <= 0) {
-    state.bossTimer = 34;
-    if (spawnEnemy('dreadnought')) {
-      addPopup(L.worldW * 0.5, 198, '警報：黑鬍子旗艦全速衝鋒！', '#ff7043', 19);
+  // Natural 3x Wave Spawner (PAUSED during Boss Time!)
+  if (!state.bossActive) {
+    const baseInterval = 1.25 / ENEMY_COUNT_MULT; // ~0.417s
+    state.spawnTimer -= dt * rushMult;
+    if (state.spawnTimer <= 0) {
+      const caps = getInfiniteCaps();
+      const counts = getActiveDomainCounts();
+      if (counts.total < caps.totalMax) {
+        const burst = Math.random() < 0.5 ? 2 : 1;
+        for (let b = 0; b < burst; b++) spawnEnemy();
+        state.spawnTimer = baseInterval * (0.72 + Math.random() * 0.48);
+      } else {
+        state.spawnTimer = 0.25;
+      }
     }
   }
 
@@ -1618,10 +1757,16 @@ function render() {
   drawCastleTower(ctx, L, state);
   if (!state.collapsing) drawCatapultAndDefender(ctx, L, state);
 
+  drawSeaFirepowerZones(ctx, L, state, getWaveY);
   drawSinkingShips(ctx, state, state.windX);
   for (let i = 0; i < state.enemies.length; i++) {
     const e = state.enemies[i];
-    if (!e.dead) drawEnemyEntity(ctx, e, state.elapsed, state.windX);
+    if (e.dead) continue;
+    if (INF_EXTRA_ENEMIES[e.type]) {
+      drawInfSpecialEntity(ctx, e, state.elapsed);
+    } else {
+      drawEnemyEntity(ctx, e, state.elapsed, state.windX);
+    }
   }
   drawRollingStones(ctx, state);
   drawRagdolls(ctx, state);
@@ -1674,6 +1819,52 @@ function updateHudDirty() {
   if (hudCache.enemyStr !== enemyStr && dom.enemyCapText) {
     hudCache.enemyStr = enemyStr;
     dom.enemyCapText.textContent = enemyStr;
+  }
+
+  // Live 3-Stage Firepower Multiplier Badge
+  const fp = state.firepowerMult || 1;
+  if (hudCache.fp !== fp && dom.firepowerBadge) {
+    hudCache.fp = fp;
+    dom.firepowerBadge.textContent = `火力 ×${fp}`;
+    dom.firepowerBadge.classList.toggle('lv2', fp === 2);
+    dom.firepowerBadge.classList.toggle('lv3', fp === 3);
+  }
+
+  // 2-Minute Boss Progress Bar / Aircraft Carrier Boss HP & Special Iron Cage
+  if (dom.bossProgressBar) {
+    if (state.bossActive) {
+      const boss = state.bossEntityId ? state.enemyMap.get(state.bossEntityId) : null;
+      if (hudCache.bossActive !== true) {
+        hudCache.bossActive = true;
+        dom.bossProgressBar.classList.add('boss-active');
+        dom.bossShieldTrack.classList.remove('hidden');
+      }
+      if (boss && !boss.dead) {
+        const hpPct = Math.max(0, Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100)));
+        const shPct = Math.max(0, Math.min(100, Math.round((boss.shieldHp / Math.max(1, boss.maxShieldHp || 1)) * 100)));
+        const retracted = !!boss.carrierShieldRetracted;
+        const lbl = retracted ? '航空母艦 · 骨架罩收縮中（快集火！）' : 'BOSS · 海盜航空母艦（骨架罩展開）';
+        if (hudCache.bossLbl !== lbl) { hudCache.bossLbl = lbl; dom.bossBarLabel.textContent = lbl; }
+        const val = `${hpPct}%`;
+        if (hudCache.bossVal !== val) { hudCache.bossVal = val; dom.bossBarValue.textContent = val; }
+        if (hudCache.bossFill !== hpPct) { hudCache.bossFill = hpPct; dom.bossBarFill.style.width = `${hpPct}%`; }
+        if (hudCache.bossShFill !== shPct) { hudCache.bossShFill = shPct; dom.bossShieldFill.style.width = `${shPct}%`; }
+        dom.bossShieldTrack.classList.toggle('retracted', retracted);
+      }
+    } else {
+      if (hudCache.bossActive !== false) {
+        hudCache.bossActive = false;
+        dom.bossProgressBar.classList.remove('boss-active');
+        dom.bossShieldTrack.classList.add('hidden');
+      }
+      const rem = Math.max(0, BOSS_CYCLE_SEC - state.bossCycleElapsed);
+      const pct = Math.min(100, Math.round((state.bossCycleElapsed / BOSS_CYCLE_SEC) * 100));
+      const lbl = 'BOSS 進度 · 航空母艦';
+      const val = formatTime(rem);
+      if (hudCache.bossLbl !== lbl) { hudCache.bossLbl = lbl; dom.bossBarLabel.textContent = lbl; }
+      if (hudCache.bossVal !== val) { hudCache.bossVal = val; dom.bossBarValue.textContent = val; }
+      if (hudCache.bossFill !== pct) { hudCache.bossFill = pct; dom.bossBarFill.style.width = `${pct}%`; }
+    }
   }
 
   if (hudCache.kills !== state.kills && dom.killText) {
@@ -1735,37 +1926,52 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button === 2) return;
   sound.init();
   if (state.paused || state.gameOver || state.collapsing) return;
+  // Block multi-finger concurrent presses: only one active pointer at a time!
+  if (state.activePointerId !== null) return;
 
+  state.activePointerId = e.pointerId;
   const wp = screenToWorld(e.clientX, e.clientY);
   state.pointerWorldX = wp.x;
   state.pointerWorldY = wp.y;
   state.pointerInside = true;
   state.pointerHeld = true;
-  state.holdFireTimer = getHoldFireInterval();
 
-  // Fire IMMEDIATELY at clicked point with exact auto-calculated ballistics!
-  fireAtPoint(wp.x, wp.y);
+  // Strictly enforce fire cooldown so rapid tap/multi-touch cannot bypass fire rate!
+  if (state.holdFireTimer <= 0) {
+    state.holdFireTimer = getHoldFireInterval();
+    fireAtPoint(wp.x, wp.y);
+  }
   try { canvas.setPointerCapture(e.pointerId); } catch {}
 });
 
 canvas.addEventListener('pointermove', (e) => {
+  if (state.activePointerId !== null && e.pointerId !== state.activePointerId) return;
   const wp = screenToWorld(e.clientX, e.clientY);
   state.pointerWorldX = wp.x;
   state.pointerWorldY = wp.y;
   state.pointerInside = true;
 });
 
-canvas.addEventListener('pointerup', () => {
-  state.pointerHeld = false;
+canvas.addEventListener('pointerup', (e) => {
+  if (state.activePointerId === e.pointerId) {
+    state.activePointerId = null;
+    state.pointerHeld = false;
+  }
 });
 
-canvas.addEventListener('pointercancel', () => {
-  state.pointerHeld = false;
+canvas.addEventListener('pointercancel', (e) => {
+  if (state.activePointerId === e.pointerId) {
+    state.activePointerId = null;
+    state.pointerHeld = false;
+  }
 });
 
-canvas.addEventListener('pointerleave', () => {
-  state.pointerInside = false;
-  state.pointerHeld = false;
+canvas.addEventListener('pointerleave', (e) => {
+  if (state.activePointerId === null || state.activePointerId === e.pointerId) {
+    state.pointerInside = false;
+    state.pointerHeld = false;
+    state.activePointerId = null;
+  }
 });
 
 canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); });
@@ -1786,6 +1992,7 @@ function togglePause() {
   if (state.gameOver) return;
   state.paused = !state.paused;
   state.pointerHeld = false;
+  state.activePointerId = null;
   dom.pauseModal.classList.toggle('hidden', !state.paused);
   dom.pauseBtn.querySelector('.ico').innerHTML = state.paused ? ICONS.play : ICONS.pause;
 }

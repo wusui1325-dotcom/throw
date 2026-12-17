@@ -1,9 +1,8 @@
 // ============================================================
 // THROW — Infinite 3-Stone Stress-Relief Mode Rush AI
-// Enemies NEVER stop to attack or heal; they charge straight
-// toward the tower at normal speed. Sea ships reaching the
-// tower trigger defeat immediately; air enemies descend to the
-// mid-section of the tower before triggering defeat!
+// Handles Rush Sea/Air Units, Light Helicopter, Aircraft Carrier
+// Boss (Retractable Special Cage + 2s Squadron Launch Window),
+// and Escort Jet Active Projectile Interception!
 // ============================================================
 
 import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.2';
@@ -25,10 +24,25 @@ export function pickRushSpawnY(cfg, L) {
   return minY + Math.random() * (maxY - minY);
 }
 
+function startCarrierLaunchWindow(e) {
+  e.carrierLaunchTimer = 2.0;
+  e.carrierShieldRetracted = true;
+  e.sq1Released = false;
+  e.sq2Released = false;
+  e.carrierHasLaunchedOnce = true;
+}
+
 export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
   const towerRightEdge = L.towerX + L.towerW * 0.5;
   const defeatLineX = towerRightEdge + 10;
   const towerMidY = L.towerTopY + (L.towerBaseY - L.towerTopY) * 0.52;
+
+  // Pre-check if any carrier-launched attacking aircraft are alive
+  let aliveCarrierAttackers = 0;
+  for (let i = 0; i < state.enemies.length; i++) {
+    const o = state.enemies[i];
+    if (!o.dead && o.cfg.isAttackSquadron) aliveCarrierAttackers++;
+  }
 
   for (let i = 0; i < state.enemies.length; i++) {
     const e = state.enemies[i];
@@ -38,72 +52,219 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
     if (e.staggerTimer > 0) e.staggerTimer = Math.max(0, e.staggerTimer - dt);
 
-    // 1. Physics Integration: Buoyancy (Sea) vs Gas-Lift (Air)
-    if (e.cfg.air) {
-      stepAirshipPhysics(e, e.cruiseY, dt, towerRightEdge - 40, L.worldW + 220, state.windX || 0);
+    // ========================================================
+    // A. AIRCRAFT CARRIER BOSS AI (PARKS AT FAR RIGHT + 2 MECHANISMS)
+    // ========================================================
+    if (e.cfg.isBossCarrier) {
+      const waveY = getWaveY(e.x);
+      const waveSlope = (getWaveY(e.x + 18) - getWaveY(e.x - 18)) / 36;
+      const parkX = L.isPortrait ? (L.worldW - 116) : (L.worldW - 134);
+      stepShipBuoyancy(e, waveY, waveSlope, dt, parkX - 18, L.worldW + 280);
 
-      // Hissing gas-jet plumes escaping from punctured balloon tears!
-      if (e.balloonTears && e.balloonTears.length > 0 && ((e.gasPressure || 0) > 0.08 || (e.ruptureWhipTimer || 0) > 0)) {
-        const jetRate = (e.ruptureWhipTimer || 0) > 0 ? 34 : (10 + e.balloonTears.length * 4);
-        if (Math.random() < dt * jetRate) {
-          const tear = e.balloonTears[Math.floor(Math.random() * e.balloonTears.length)];
-          const cosA = Math.cos(e.listAngle || 0);
-          const sinA = Math.sin(e.listAngle || 0);
-          const by = e.y + (e.cfg.balloonOy || -44);
-          const tx = e.x + tear.ox * cosA - tear.oy * sinA;
-          const ty = by + tear.ox * sinA + tear.oy * cosA;
-          const wnx = tear.nx * cosA - tear.ny * sinA;
-          const wny = tear.nx * sinA + tear.ny * cosA;
-          const jetAngle = Math.atan2(wny, wnx);
-          fx.spawnParticles(tx, ty, 1, {
-            color: (e.ruptureWhipTimer || 0) > 0 ? 'rgba(245, 248, 252, 0.82)' : 'rgba(232, 238, 245, 0.65)',
-            speed: 115 + (e.ruptureWhipTimer || 0) * 140,
-            gravity: -45,
-            size: (e.ruptureWhipTimer || 0) > 0 ? 4.8 : 3.4,
-            life: 0.34,
-            spread: 0.42,
-            angle: jetAngle,
-          });
+      if (!e.carrierArrived) {
+        e.x -= e.speed * enemyDt;
+        if (e.x <= parkX) {
+          e.x = parkX;
+          e.carrierArrived = true;
+          startCarrierLaunchWindow(e);
+        }
+      } else {
+        // Hold steady at far-right boss station
+        e.x += (parkX - e.x) * Math.min(1, dt * 3.5);
+
+        if ((e.carrierLaunchTimer || 0) > 0) {
+          // Mechanism 2 active (2.0s): Retract Special Iron Cage & release 2 squadrons!
+          e.carrierLaunchTimer = Math.max(0, e.carrierLaunchTimer - dt);
+          e.carrierShieldRetracted = true;
+          e.carrierShieldAnim = Math.max(0, (e.carrierShieldAnim ?? 1) - dt * 4.8);
+
+          if (!e.sq1Released && e.carrierLaunchTimer <= 1.75) {
+            e.sq1Released = true;
+            if (fx.launchCarrierSquadron) fx.launchCarrierSquadron(e, 1);
+          }
+          if (!e.sq2Released && e.carrierLaunchTimer <= 0.75) {
+            e.sq2Released = true;
+            if (fx.launchCarrierSquadron) fx.launchCarrierSquadron(e, 2);
+          }
+
+          if (e.carrierLaunchTimer <= 0) {
+            e.carrierShieldRetracted = false;
+            e.carrierLaunchCooldown = 7.0;
+          }
+        } else {
+          // Mechanism 1 active: Deploy Special Iron Cage & count down 7s (or squad wipe!)
+          e.carrierShieldRetracted = false;
+          e.carrierShieldAnim = Math.min(1, (e.carrierShieldAnim ?? 1) + dt * 4.2);
+          e.carrierLaunchCooldown = Math.max(0, (e.carrierLaunchCooldown ?? 7.0) - dt);
+
+          const squadWiped = e.carrierHasLaunchedOnce && aliveCarrierAttackers === 0;
+          if (e.carrierLaunchCooldown <= 0 || squadWiped) {
+            startCarrierLaunchWindow(e);
+          }
         }
       }
 
-      // Crashing airship spiral dive & mid-air ship-crush collision!
-      if (e.crashing) {
-        if (Math.random() < dt * 14) {
-          fx.spawnParticles(e.x, e.y - 26, 1, {
-            color: 'rgba(55,50,46,0.72)', speed: 42, gravity: -60, size: 5.5, life: 0.62,
-          });
+      // Structural damage smoke
+      if (e.hp < e.maxHp * 0.65 && Math.random() < dt * 7) {
+        fx.spawnParticles(
+          e.x + (Math.random() - 0.5) * e.cfg.width * 0.5,
+          e.y - e.cfg.height,
+          1,
+          { color: 'rgba(52, 48, 46, 0.68)', speed: 40, gravity: -60, size: 6, life: 0.75 }
+        );
+      }
+      continue;
+    }
+
+    // ========================================================
+    // B. ESCORT INTERCEPTOR JET AI (NON-ATTACKING BODYGUARD!)
+    // ========================================================
+    if (e.cfg.isEscort) {
+      const patrolX = towerRightEdge + (L.isPortrait ? 84 : 112) + ((e.id % 3) * 26);
+      const patrolY = clamp(L.towerTopY - 22 + ((e.id % 3) * 32), 115, L.seaY - 150);
+
+      // Phase 1: Sprint rapidly to front of tower first!
+      if (!e.escortReachedFront) {
+        const dx = patrolX - e.x;
+        const dy = patrolY - e.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const step = e.speed * 1.45 * enemyDt;
+        if (dist <= step + 8) {
+          e.x = patrolX;
+          e.y = patrolY;
+          e.escortReachedFront = true;
+        } else {
+          e.x += (dx / dist) * step;
+          e.y += (dy / dist) * step;
         }
-        if (fx.spawnClothShreds && Math.random() < dt * 6.5) {
-          fx.spawnClothShreds(
-            e.x + (Math.random() - 0.5) * 32,
-            e.y + (e.cfg.balloonOy || -44) + (Math.random() - 0.5) * 16,
-            1,
-            e.type === 'bomberBalloon',
-            (state.windX || 0) * 0.25,
-            -35
-          );
-        }
-        for (let j = 0; j < state.enemies.length; j++) {
-          const other = state.enemies[j];
-          if (other.dead || other === e || other.cfg.air) continue;
-          if (
-            Math.abs(other.x - e.x) < (other.cfg.width + e.cfg.width) * 0.42 &&
-            e.y >= other.y - other.cfg.height - 8
-          ) {
-            fx.addPopup(other.x, other.y - 58, '飛艇墜毀砸船！', '#ffab40', 16);
-            fx.damageEnemyHull(other, Math.round(e.maxHp * 0.9), {
-              ignoreArmor: true, burnDps: 20, burnDur: 3.5, breachForce: true,
-            });
-            fx.sinkEnemyShip(e, false);
-            break;
+        e.listAngle = clamp(dy * 0.003, -0.35, 0.35);
+        continue;
+      }
+
+      // Phase 2: Actively intercept incoming player projectiles heading toward other aircraft!
+      let targetX = patrolX;
+      let targetY = patrolY + Math.sin(e.bobPhase * 1.3) * 14;
+      let bestScore = Infinity;
+
+      const projs = state.playerProjs || [];
+      for (let pIdx = 0; pIdx < projs.length; pIdx++) {
+        const p = projs[pIdx];
+        if (p.vx <= 40 || p.x < towerRightEdge + 20) continue;
+        // Check if this projectile is approaching any alive non-escort aircraft
+        for (let aIdx = 0; aIdx < state.enemies.length; aIdx++) {
+          const ally = state.enemies[aIdx];
+          if (ally.dead || ally === e || !ally.cfg.air || ally.cfg.isEscort) continue;
+          if (ally.x < p.x - 10) continue; // projectile already passed ally
+          const dxA = ally.x - p.x;
+          const dyA = ally.y - p.y;
+          const distA = Math.hypot(dxA, dyA);
+          if (distA > 290) continue;
+          // Project stone position slightly ahead between stone and ally
+          const leadT = clamp(distA / Math.max(240, Math.hypot(p.vx, p.vy)), 0.06, 0.28);
+          const ix = clamp(p.x + p.vx * leadT * 0.72, towerRightEdge + 52, L.worldW - 45);
+          const iy = clamp(p.y + p.vy * leadT * 0.72, 95, L.seaY - 95);
+          const myDist = Math.hypot(ix - e.x, iy - e.y);
+          const score = myDist + distA * 0.45;
+          if (score < bestScore) {
+            bestScore = score;
+            targetX = ix;
+            targetY = iy;
           }
         }
-        if (!e.dead && e.y >= getWaveY(e.x) - 8) {
-          fx.spawnWaterSplash(e.x, 1.4);
-          fx.sinkEnemyShip(e, false);
+      }
+
+      const dx = targetX - e.x;
+      const dy = targetY - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const dashSpeed = bestScore < Infinity ? (e.speed * 2.15) : (e.speed * 1.05);
+      const move = Math.min(dist, dashSpeed * enemyDt);
+      e.x += (dx / dist) * move;
+      e.y += (dy / dist) * move;
+      e.listAngle = clamp((dy / Math.max(40, dist)) * 0.45, -0.45, 0.45);
+      continue;
+    }
+
+    // ========================================================
+    // C. AIR UNITS PHYSICS (BALLOONS vs POWERED AIRCRAFT)
+    // ========================================================
+    if (e.cfg.air) {
+      if (e.cfg.isAircraft) {
+        // Powered aircraft (Heli / Fighter / Drone / Heavy Bomber): crisp flight & smooth altitude tracking
+        if (Math.abs(e.surgeVx || 0) > 0.5) {
+          e.x = clamp(e.x + e.surgeVx * dt, towerRightEdge - 40, L.worldW + 240);
+          e.surgeVx *= Math.exp(-4.0 * dt);
+        } else {
+          e.surgeVx = 0;
         }
-        continue;
+        const desiredY = e.cruiseY + Math.sin(e.bobPhase) * 4;
+        e.y += (desiredY - e.y) * Math.min(1, dt * 6.5);
+        const targetPitch = e.descendingToTower ? -0.18 : Math.cos(e.bobPhase) * 0.04;
+        e.listAngle = (e.listAngle || 0) + (targetPitch - (e.listAngle || 0)) * Math.min(1, dt * 6);
+      } else {
+        stepAirshipPhysics(e, e.cruiseY, dt, towerRightEdge - 40, L.worldW + 220, state.windX || 0);
+
+        // Hissing gas-jet plumes escaping from punctured balloon tears!
+        if (e.balloonTears && e.balloonTears.length > 0 && ((e.gasPressure || 0) > 0.08 || (e.ruptureWhipTimer || 0) > 0)) {
+          const jetRate = (e.ruptureWhipTimer || 0) > 0 ? 34 : (10 + e.balloonTears.length * 4);
+          if (Math.random() < dt * jetRate) {
+            const tear = e.balloonTears[Math.floor(Math.random() * e.balloonTears.length)];
+            const cosA = Math.cos(e.listAngle || 0);
+            const sinA = Math.sin(e.listAngle || 0);
+            const by = e.y + (e.cfg.balloonOy || -44);
+            const tx = e.x + tear.ox * cosA - tear.oy * sinA;
+            const ty = by + tear.ox * sinA + tear.oy * cosA;
+            const wnx = tear.nx * cosA - tear.ny * sinA;
+            const wny = tear.nx * sinA + tear.ny * cosA;
+            const jetAngle = Math.atan2(wny, wnx);
+            fx.spawnParticles(tx, ty, 1, {
+              color: (e.ruptureWhipTimer || 0) > 0 ? 'rgba(245, 248, 252, 0.82)' : 'rgba(232, 238, 245, 0.65)',
+              speed: 115 + (e.ruptureWhipTimer || 0) * 140,
+              gravity: -45,
+              size: (e.ruptureWhipTimer || 0) > 0 ? 4.8 : 3.4,
+              life: 0.34,
+              spread: 0.42,
+              angle: jetAngle,
+            });
+          }
+        }
+
+        // Crashing airship spiral dive & mid-air ship-crush collision!
+        if (e.crashing) {
+          if (Math.random() < dt * 14) {
+            fx.spawnParticles(e.x, e.y - 26, 1, {
+              color: 'rgba(55,50,46,0.72)', speed: 42, gravity: -60, size: 5.5, life: 0.62,
+            });
+          }
+          if (fx.spawnClothShreds && Math.random() < dt * 6.5) {
+            fx.spawnClothShreds(
+              e.x + (Math.random() - 0.5) * 32,
+              e.y + (e.cfg.balloonOy || -44) + (Math.random() - 0.5) * 16,
+              1,
+              e.type === 'bomberBalloon',
+              (state.windX || 0) * 0.25,
+              -35
+            );
+          }
+          for (let j = 0; j < state.enemies.length; j++) {
+            const other = state.enemies[j];
+            if (other.dead || other === e || other.cfg.air) continue;
+            if (
+              Math.abs(other.x - e.x) < (other.cfg.width + e.cfg.width) * 0.42 &&
+              e.y >= other.y - other.cfg.height - 8
+            ) {
+              fx.damageEnemyHull(other, Math.round(e.maxHp * 0.9), {
+                ignoreArmor: true, burnDps: 20, burnDur: 3.5, breachForce: true,
+              });
+              fx.sinkEnemyShip(e, false);
+              break;
+            }
+          }
+          if (!e.dead && e.y >= getWaveY(e.x) - 8) {
+            fx.spawnWaterSplash(e.x, 1.4);
+            fx.sinkEnemyShip(e, false);
+          }
+          continue;
+        }
       }
     } else {
       const waveY = getWaveY(e.x);
@@ -120,7 +281,6 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
           });
         }
         if (e.hp <= 0 || e.floodLevel >= 0.98) {
-          fx.addPopup(e.x, e.y - e.cfg.height - 34, '船艙進水沉沒！', '#7ce5ff', 14);
           fx.sinkEnemyShip(e, false);
           continue;
         }
@@ -132,7 +292,7 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     if (dmgRatio > 0.45 && Math.random() < dt * 4.5) {
       fx.spawnParticles(
         e.x + (Math.random() - 0.5) * e.cfg.width * 0.35,
-        e.y - (e.cfg.air ? 10 : e.cfg.height),
+        e.y - (e.cfg.air ? 6 : e.cfg.height),
         1,
         { color: 'rgba(65, 60, 56, 0.58)', speed: 32, gravity: -54, size: 5, life: 0.72 }
       );
@@ -140,16 +300,15 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     if (e.burnTimer > 0) {
       e.burnTimer = Math.max(0, e.burnTimer - dt);
       e.hp -= e.burnDps * dt;
-      if (e.cfg.air && e.balloonHp > 0) {
+      if (e.cfg.air && e.cfg.hasBalloon && e.balloonHp > 0) {
         e.balloonHp -= e.burnDps * 0.55 * dt;
         if (e.balloonHp <= 0) {
           e.balloonHp = 0;
           if (fx.onBalloonRupture) {
-            fx.onBalloonRupture(e, e.x, e.y + (e.cfg.balloonOy || -44), 0, -80, '火焰燒穿氣球！');
+            fx.onBalloonRupture(e, e.x, e.y + (e.cfg.balloonOy || -44), 0, -80);
           } else {
             e.crashing = true;
             fx.playBalloonPop();
-            fx.addPopup(e.x, e.y - 46, '火焰燒穿氣球！', '#ffab40', 15);
           }
         }
       }
@@ -159,20 +318,22 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
       }
     }
 
-    // 3. Unmanned Ship Founders & Sinks
-    let aliveCrew = 0;
-    for (let cIdx = 0; cIdx < e.crew.length; cIdx++) {
-      if (e.crew[cIdx].alive) aliveCrew++;
-    }
-    if (aliveCrew === 0) {
-      e.unmannedTimer += dt;
-      e.floodRate = Math.max(e.floodRate || 0, 0.28);
-      e.hp -= e.maxHp * 0.34 * dt;
-      if (e.unmannedTimer > 1.8 || e.hp <= 0) {
-        fx.sinkEnemyShip(e, false);
+    // 3. Unmanned Ship Founders & Sinks (skip for unmanned aircraft like drones!)
+    if (e.crew && e.crew.length > 0 && !e.cfg.isAircraft) {
+      let aliveCrew = 0;
+      for (let cIdx = 0; cIdx < e.crew.length; cIdx++) {
+        if (e.crew[cIdx].alive) aliveCrew++;
+      }
+      if (aliveCrew === 0) {
+        e.unmannedTimer += dt;
+        e.floodRate = Math.max(e.floodRate || 0, 0.28);
+        e.hp -= e.maxHp * 0.34 * dt;
+        if (e.unmannedTimer > 1.8 || e.hp <= 0) {
+          fx.sinkEnemyShip(e, false);
+          continue;
+        }
         continue;
       }
-      continue;
     }
 
     // 4. Nonstop Charge Straight to the Tower (NEVER stops to attack!)
@@ -184,18 +345,13 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     if (e.cfg.air) {
       // Air enemies arriving at the tower enter a descending approach down to the tower mid-section!
       if (e.descendingToTower || bowX <= defeatLineX + 14) {
-        if (!e.descendingToTower) {
-          e.descendingToTower = true;
-          fx.addPopup(e.x, e.y - 54, '飛艇降高逼近塔樓！', '#ffab40', 14);
-        }
-        // Gently hold beside the tower wall while descending
+        e.descendingToTower = true;
         const holdX = towerRightEdge + e.cfg.width * 0.34;
         if (e.x > holdX) {
           e.x = Math.max(holdX, e.x - moveSpeed * 0.35 * enemyDt);
         } else if (e.x < holdX - 6) {
           e.x = Math.min(holdX, e.x + 28 * enemyDt);
         }
-        // Descend smoothly toward tower mid-section
         const descendSpeed = Math.max(52, moveSpeed * 0.85);
         e.cruiseY = Math.min(towerMidY, e.cruiseY + descendSpeed * enemyDt);
 
@@ -215,7 +371,6 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
         });
       }
 
-      // Sea ships: Instant Defeat upon Reaching the Tower!
       if (bowX <= defeatLineX) {
         fx.onEnemyReachedTower(e);
         return;
