@@ -1,7 +1,7 @@
 // ============================================================
 // THROW — Infinite 3-Stone Exclusive Units & Carrier Boss Roster
-// Light Armored Helicopter, Aircraft Carrier Boss & 4 Squadrons
-// (Fighter, Drone ×3, Heavy Bomber, Interceptor Escort)
+// Light Armored Helicopter, Aircraft Carrier Boss & 5 Squadrons
+// (Fighter, Drone ×3, Heavy Bomber, Escort ×2, AWACS Radar Plane)
 // ============================================================
 
 export const INF_EXTRA_ENEMIES = {
@@ -37,8 +37,8 @@ export const INF_EXTRA_ENEMIES = {
     speed: 48,
     damage: 45,
     bounty: 900,
-    width: 224,
-    height: 54,
+    width: 244,
+    height: 58,
     mass: 12.0,
     wood: false,
     air: false,
@@ -84,8 +84,8 @@ export const INF_EXTRA_ENEMIES = {
     speed: 108,
     damage: 6,
     bounty: 14,
-    width: 34,
-    height: 14,
+    width: 52,
+    height: 22,
     mass: 0.35,
     wood: false,
     air: true,
@@ -147,6 +147,36 @@ export const INF_EXTRA_ENEMIES = {
     crew: [{ ox: -2, oy: -4, role: 'gunner', bandana: '#29b6f6' }],
     weapons: [],
   },
+
+  radarPlane: {
+    name: '預警雷達機',
+    minDay: 1,
+    weight: 0,
+    hp: 195,
+    armor: 7,
+    speed: 72,
+    damage: 0,
+    bounty: 120,
+    width: 84,
+    height: 30,
+    mass: 1.8,
+    wood: false,
+    air: true,
+    isAircraft: true,
+    fromCarrier: true,
+    isRadar: true,
+    isAttackSquadron: false,
+    hasBalloon: false,
+    rangeBand: 'skyMid',
+    crew: [{ ox: -10, oy: -4, role: 'gunner', bandana: '#00e676' }],
+    weapons: [],
+  },
 };
 
-export const CARRIER_SQUADRON_POOL = ['fighterJet', 'droneUnit', 'heavyBomber', 'escortJet'];
+export const CARRIER_SQUADRON_POOL = [
+  'fighterJet',
+  'droneUnit',
+  'heavyBomber',
+  'escortJet',
+  'radarPlane',
+];

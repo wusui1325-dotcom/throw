@@ -30,13 +30,13 @@ import {
 } from '../damage.js?v=5.0';
 import {
   getRushAirBand, pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.5';
+} from './enemy_ai_rush.js?v=1.6';
 import {
   INF_EXTRA_ENEMIES, CARRIER_SQUADRON_POOL,
-} from './inf_entities.js?v=1.5';
+} from './inf_entities.js?v=1.6';
 import {
   drawInfSpecialEntity, drawSeaFirepowerZones,
-} from './inf_renderer.js?v=1.5';
+} from './inf_renderer.js?v=1.6';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -383,6 +383,8 @@ function getHoldFireInterval() {
 }
 // 3-Stage Sea Firepower Escalation (Real-time, applies to both clicks & auto-fire!)
 function computeLiveFirepowerMult() {
+  // Boss Time: force maximum 3x parallel firepower!
+  if (state.bossActive) return 3;
   const seaLeft = L.towerX + L.towerW * 0.5 + 10;
   const seaW = Math.max(120, L.worldW - seaLeft);
   const z1Boundary = seaLeft + seaW / 3;
@@ -742,8 +744,7 @@ function spawnEnemy(forceType = null, originX = null, originY = null, bypassCap 
     carrierShieldRetracted: false,
     carrierShieldAnim: 1.0,
     carrierHasLaunchedOnce: false,
-    sq1Released: false,
-    sq2Released: false,
+    sqReleasedCount: 0,
     escortReachedFront: false,
     balloonTears: [],
     brokenRopes: [false, false, false, false],
@@ -1219,24 +1220,40 @@ function launchCarrierSquadron(carrier, sqNum) {
   const { minY, maxY } = getRushAirBand(L);
   const deckX = carrier.x - carrier.cfg.width * 0.38;
   const deckY = carrier.y - carrier.cfg.height - 14;
-  // Each squadron contains 3 random aircraft types!
+  let hasRadarAlive = state.enemies.some((o) => !o.dead && o.cfg.isRadar);
+
+  // Each squadron contains 3 random aircraft types (max 1 radarPlane alive at once!)
   for (let slot = 0; slot < 3; slot++) {
-    const pick = CARRIER_SQUADRON_POOL[Math.floor(Math.random() * CARRIER_SQUADRON_POOL.length)];
+    const pool = hasRadarAlive
+      ? CARRIER_SQUADRON_POOL.filter((k) => k !== 'radarPlane')
+      : CARRIER_SQUADRON_POOL;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
     const targetCruiseY = minY + Math.random() * (maxY - minY);
     if (pick === 'droneUnit') {
-      // 3 drones count as 1 aircraft type (tight V-formation!)
+      // 3 larger drones count as 1 aircraft type (V-formation)
       const offsets = [
         { dx: 0, dy: 0 },
-        { dx: 24, dy: -16 },
-        { dx: 24, dy: 16 },
+        { dx: 32, dy: -22 },
+        { dx: 32, dy: 22 },
       ];
       for (let d = 0; d < offsets.length; d++) {
         const unit = spawnEnemy('droneUnit', deckX + offsets[d].dx, deckY + offsets[d].dy, true);
         if (unit) unit.cruiseY = clamp(targetCruiseY + offsets[d].dy, minY, maxY);
       }
+    } else if (pick === 'escortJet') {
+      // 2 escort jets count as 1 aircraft type (wingman pair)
+      const pair = [
+        { dx: 0, dy: -14 },
+        { dx: 22, dy: 14 },
+      ];
+      for (let eIdx = 0; eIdx < pair.length; eIdx++) {
+        const unit = spawnEnemy('escortJet', deckX + pair[eIdx].dx, deckY + pair[eIdx].dy, true);
+        if (unit) unit.cruiseY = clamp(targetCruiseY + pair[eIdx].dy, minY, maxY);
+      }
     } else {
       const unit = spawnEnemy(pick, deckX + slot * 16, deckY - slot * 8, true);
       if (unit) unit.cruiseY = targetCruiseY;
+      if (pick === 'radarPlane' && unit) hasRadarAlive = true;
     }
   }
   spawnParticles(deckX, deckY, 10, { color: '#ffe082', speed: 120, gravity: -40, size: 3.8, life: 0.36 });

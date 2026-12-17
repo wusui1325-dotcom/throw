@@ -1,7 +1,8 @@
 // ============================================================
 // THROW — Infinite 3-Stone Exclusive Vector Renderer
-// Draws Light Helicopter, Aircraft Carrier Boss (with Special
-// Retractable Iron Cage), 4 Squadron Aircraft & 3-Stage Sea Zones
+// Detailed Aircraft Carrier Boss (Retractable Special Cage),
+// Light Helicopter, Fighter, Enlarged Drone, Heavy Bomber,
+// Escort Interceptor, AWACS Radar Plane & 3-Stage Sea Zones
 // ============================================================
 
 import { clamp } from '../physics.js?v=5.2';
@@ -40,92 +41,229 @@ export function drawInfSpecialEntity(ctx, e, elapsed) {
     drawHeavyBomber(ctx, e, elapsed, flash);
   } else if (e.type === 'escortJet') {
     drawEscortJet(ctx, e, elapsed, flash);
+  } else if (e.type === 'radarPlane') {
+    drawRadarPlane(ctx, e, elapsed, flash);
   }
 
   ctx.restore();
 }
 
 // ============================================================
-// 1. AIRCRAFT CARRIER BOSS (WITH RETRACTABLE SPECIAL IRON CAGE)
+// 1. DETAILED AIRCRAFT CARRIER BOSS (WITH RETRACTABLE CAGE)
 // ============================================================
 function drawAircraftCarrier(ctx, e, elapsed, flash) {
   const w = e.cfg.width;
   const h = e.cfg.height;
   const halfW = w * 0.5;
+  const deckY = -h - 6;
   const launching = (e.carrierLaunchTimer || 0) > 0;
   const shieldAnim = e.carrierShieldAnim !== undefined ? e.carrierShieldAnim : 1;
   const shieldAlive = (e.shieldHp || 0) > 0;
 
-  // Starboard command island tower (rear-right of flight deck)
-  ctx.fillStyle = flash ? '#fff0d4' : '#4a5562';
+  // --- A. STARBOARD ISLAND SUPERSTRUCTURE (Multi-Deck Naval Bridge) ---
+  const islX = halfW - 76;
+  const islW = 50;
+  ctx.save();
+  // Exhaust funnel behind bridge
+  ctx.fillStyle = flash ? '#fff0d4' : '#3a434e';
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 2.2;
-  ctx.fillRect(halfW - 64, -h - 38, 40, 38);
-  ctx.strokeRect(halfW - 64, -h - 38, 40, 38);
-  // Bridge windows
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(islX + 28, deckY);
+  ctx.lineTo(islX + 32, deckY - 36);
+  ctx.lineTo(islX + 46, deckY - 36);
+  ctx.lineTo(islX + 48, deckY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#1f252b';
+  ctx.fillRect(islX + 32, deckY - 36, 14, 6);
+
+  // Lower island deckhouse
+  const islGrad = ctx.createLinearGradient(islX, deckY - 48, islX, deckY);
+  islGrad.addColorStop(0, flash ? '#fff2d6' : '#647282');
+  islGrad.addColorStop(1, '#3d4754');
+  ctx.fillStyle = islGrad;
+  ctx.fillRect(islX, deckY - 26, islW - 8, 26);
+  ctx.strokeRect(islX, deckY - 26, islW - 8, 26);
+
+  // Upper command bridge overhang
+  ctx.fillStyle = flash ? '#fff2d6' : '#586675';
+  ctx.fillRect(islX - 4, deckY - 46, islW - 6, 20);
+  ctx.strokeRect(islX - 4, deckY - 46, islW - 6, 20);
+
+  // Panoramic cyan bridge windows (2 tiers!)
   ctx.fillStyle = '#7ce5ff';
-  ctx.fillRect(halfW - 58, -h - 30, 26, 8);
-  ctx.strokeRect(halfW - 58, -h - 30, 26, 8);
-  // Rotating radar mast
-  const radX = halfW - 44;
-  const radY = -h - 54;
+  ctx.fillRect(islX - 1, deckY - 42, 34, 7);
+  ctx.strokeRect(islX - 1, deckY - 42, 34, 7);
+  // Window mullions
+  ctx.strokeStyle = '#25313d';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(islX + 10, deckY - 42); ctx.lineTo(islX + 10, deckY - 35);
+  ctx.moveTo(islX + 21, deckY - 42); ctx.lineTo(islX + 21, deckY - 35);
+  ctx.stroke();
+
+  // Lower flight-control observation window
+  ctx.fillStyle = '#ffe082';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.3;
+  ctx.fillRect(islX + 3, deckY - 20, 18, 6);
+  ctx.strokeRect(islX + 3, deckY - 20, 18, 6);
+
+  // Lattice mast, dual whip antennas & rotating 3D radar array
+  const mastX = islX + 14;
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.4;
   ctx.beginPath();
-  ctx.moveTo(radX, -h - 38);
-  ctx.lineTo(radX, radY);
+  ctx.moveTo(mastX, deckY - 46);
+  ctx.lineTo(mastX, deckY - 72);
+  ctx.moveTo(mastX - 7, deckY - 56);
+  ctx.lineTo(mastX + 7, deckY - 56);
   ctx.stroke();
-  const radW = 14 * Math.abs(Math.cos(elapsed * 4.5));
-  ctx.fillStyle = '#cfd8e3';
-  ctx.fillRect(radX - radW, radY - 4, radW * 2, 7);
-  ctx.strokeRect(radX - radW, radY - 4, radW * 2, 7);
 
-  // Main armored steel hull
+  // Whip antennas
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(islX + 34, deckY - 46); ctx.lineTo(islX + 40, deckY - 68);
+  ctx.moveTo(islX + 42, deckY - 36); ctx.lineTo(islX + 48, deckY - 58);
+  ctx.stroke();
+
+  // Rotating primary radar dish
+  const radW = Math.max(3, 16 * Math.abs(Math.cos(elapsed * 4.2)));
+  ctx.fillStyle = '#dfe7ef';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(mastX - radW, deckY - 75, radW * 2, 8);
+  ctx.strokeRect(mastX - radW, deckY - 75, radW * 2, 8);
+  // Red aviation beacon light
+  const beaconAlpha = 0.45 + Math.sin(elapsed * 9) * 0.55;
+  ctx.fillStyle = `rgba(255, 61, 61, ${beaconAlpha})`;
+  ctx.beginPath();
+  ctx.arc(mastX, deckY - 77, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // --- B. FLARED ARMORED HULL, SPONSONS & HANGAR BAYS ---
   const hullGrad = ctx.createLinearGradient(0, -h, 0, 12);
-  hullGrad.addColorStop(0, flash ? '#ffe8cc' : '#586472');
-  hullGrad.addColorStop(0.55, '#3b444f');
-  hullGrad.addColorStop(1, '#252b33');
+  hullGrad.addColorStop(0, flash ? '#ffe8cc' : '#637180');
+  hullGrad.addColorStop(0.45, '#434e5b');
+  hullGrad.addColorStop(0.85, '#2b333d');
+  hullGrad.addColorStop(1, '#1e242b');
   ctx.fillStyle = hullGrad;
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.6;
   ctx.beginPath();
-  ctx.moveTo(-halfW - 10, -h + 4);
-  ctx.lineTo(halfW + 6, -h + 4);
-  ctx.lineTo(halfW, 8);
-  ctx.lineTo(-halfW + 16, 8);
+  ctx.moveTo(-halfW - 14, -h + 5);
+  ctx.lineTo(halfW + 10, -h + 5);
+  ctx.lineTo(halfW + 2, 9);
+  ctx.lineTo(-halfW + 20, 9);
+  ctx.lineTo(-halfW + 6, -12);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Overhanging flat flight deck
-  ctx.fillStyle = flash ? '#fff3d6' : '#323942';
-  ctx.fillRect(-halfW - 14, -h - 6, w + 24, 13);
-  ctx.strokeRect(-halfW - 14, -h - 6, w + 24, 13);
-
-  // Runway center markings & glowing catapult lights during Mechanism 2!
-  ctx.strokeStyle = launching ? '#ffd54f' : '#e0e6ed';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([10, 8]);
+  // Structural deck overhang support struts under bow & stern
+  ctx.strokeStyle = '#252c34';
+  ctx.lineWidth = 2.2;
   ctx.beginPath();
-  ctx.moveTo(-halfW - 4, -h);
-  ctx.lineTo(halfW - 68, -h);
+  for (let s = -4; s <= 4; s++) {
+    const sx = s * 24;
+    ctx.moveTo(sx, -h + 5);
+    ctx.lineTo(sx - 6, -h + 15);
+  }
+  ctx.stroke();
+
+  // Recessed illuminated hangar-bay openings along the hull side!
+  const bays = [-58, -10, 38];
+  for (let i = 0; i < bays.length; i++) {
+    const bx = bays[i];
+    ctx.fillStyle = '#1b2026';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.6;
+    ctx.fillRect(bx, -32, 32, 18);
+    ctx.strokeRect(bx, -32, 32, 18);
+    // Warm amber hangar interior lighting glow
+    const hGlow = ctx.createLinearGradient(bx, -32, bx, -14);
+    hGlow.addColorStop(0, 'rgba(255, 202, 40, 0.55)');
+    hGlow.addColorStop(1, 'rgba(255, 112, 67, 0.12)');
+    ctx.fillStyle = hGlow;
+    ctx.fillRect(bx + 2, -30, 28, 14);
+    // Hangar shutter slats
+    ctx.fillStyle = '#363f4a';
+    ctx.fillRect(bx + 1, -31, 29, 4);
+  }
+
+  // Side sponson catwalk & defensive CIWS white radome pods
+  ctx.fillStyle = '#4c5764';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(-halfW + 8, -40, 28, 7);
+  ctx.strokeRect(-halfW + 8, -40, 28, 7);
+  ctx.fillStyle = '#e6edf5';
+  ctx.beginPath();
+  ctx.arc(-halfW + 20, -43, 5.5, Math.PI, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Hull pennant number "80" on the bow
+  ctx.fillStyle = 'rgba(240, 246, 252, 0.88)';
+  ctx.font = '900 13px Fredoka, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('80', -halfW + 30, -18);
+
+  // Crimson anti-fouling waterline stripe
+  ctx.fillStyle = '#a83428';
+  ctx.fillRect(-halfW + 16, 1, w - 16, 7);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.4;
+  ctx.strokeRect(-halfW + 16, 1, w - 16, 7);
+
+  // --- C. ANGLED OVERHANGING FLIGHT DECK & CATAPULT RUNWAY ---
+  ctx.fillStyle = flash ? '#fff3d6' : '#2f3640';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.4;
+  ctx.fillRect(-halfW - 20, deckY, w + 34, 14);
+  ctx.strokeRect(-halfW - 20, deckY, w + 34, 14);
+
+  // Yellow safety edge border stripes along flight deck
+  ctx.fillStyle = '#f5b82e';
+  ctx.fillRect(-halfW - 18, deckY + 1, w + 30, 2.2);
+  ctx.fillRect(-halfW - 18, deckY + 10.5, w + 30, 2.2);
+
+  // White dashed runway centerline & twin catapult tracks
+  ctx.strokeStyle = launching ? '#ffd54f' : '#e0e6ed';
+  ctx.lineWidth = 2.0;
+  ctx.setLineDash([12, 8]);
+  ctx.beginPath();
+  ctx.moveTo(-halfW - 12, deckY + 6.5);
+  ctx.lineTo(halfW - 72, deckY + 6.5);
   ctx.stroke();
   ctx.setLineDash([]);
 
+  // Arresting wires near stern
+  ctx.strokeStyle = '#9aa8b8';
+  ctx.lineWidth = 1.4;
+  for (let a = 0; a < 3; a++) {
+    const ax = halfW - 18 - a * 9;
+    ctx.beginPath();
+    ctx.moveTo(ax, deckY + 2);
+    ctx.lineTo(ax, deckY + 12);
+    ctx.stroke();
+  }
+
+  // Glowing catapult launch strip & emitter pylons during Mechanism 2!
   if (launching) {
-    const pulse = 0.55 + Math.sin(elapsed * 22) * 0.45;
+    const pulse = 0.55 + Math.sin(elapsed * 24) * 0.45;
     ctx.fillStyle = `rgba(255, 202, 40, ${pulse})`;
-    for (let i = 0; i < 4; i++) {
-      const lx = -halfW + 8 + i * 28;
+    for (let i = 0; i < 6; i++) {
+      const lx = -halfW - 8 + i * 24;
       ctx.beginPath();
-      ctx.arc(lx, -h - 6, 4.2, 0, Math.PI * 2);
+      ctx.arc(lx, deckY + 1, 3.8, 0, Math.PI * 2);
       ctx.fill();
     }
   }
-
-  // Red waterline stripe + hull rivets
-  ctx.fillStyle = '#a83428';
-  ctx.fillRect(-halfW + 10, 0, w - 12, 7);
 
   // Damage cracks on hull
   if (e.cracks && e.cracks.length > 0) {
@@ -142,50 +280,62 @@ function drawAircraftCarrier(ctx, e, elapsed, flash) {
     }
   }
 
-  // SPECIAL MECHANISM 1: Retractable Ultra-Heavy Iron Cage Shield!
+  // --- D. SPECIAL MECHANISM 1: RETRACTABLE REINFORCED IRON CAGE ---
+  // Deck-mounted cage emitter pylons (always visible on bow & stern)
+  ctx.fillStyle = shieldAnim < 0.3 ? '#ffab40' : '#4fc3f7';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.6;
+  ctx.fillRect(-halfW - 18, deckY - 6, 8, 8);
+  ctx.strokeRect(-halfW - 18, deckY - 6, 8, 8);
+  ctx.fillRect(halfW + 6, deckY - 6, 8, 8);
+  ctx.strokeRect(halfW + 6, deckY - 6, 8, 8);
+
   if (shieldAlive && shieldAnim > 0.03) {
-    const cageH = (h + 68) * shieldAnim;
-    const cageTopY = -h - 4 - cageH * 0.56;
-    const cageRx = halfW + 22;
+    const cageH = (h + 84) * shieldAnim;
+    const cageRx = halfW + 26;
     const cageRy = Math.max(12, cageH * 0.62);
 
     ctx.save();
-    // Translucent armored energy-steel tint
-    const sGrad = ctx.createLinearGradient(0, cageTopY - cageRy * 0.5, 0, 8);
-    sGrad.addColorStop(0, `rgba(124, 229, 255, ${0.22 * shieldAnim})`);
-    sGrad.addColorStop(1, `rgba(55, 78, 98, ${0.14 * shieldAnim})`);
+    // Armored energy-steel translucent dome
+    const sGrad = ctx.createLinearGradient(0, -14 - cageRy, 0, 10);
+    sGrad.addColorStop(0, `rgba(124, 229, 255, ${0.24 * shieldAnim})`);
+    sGrad.addColorStop(0.65, `rgba(60, 92, 118, ${0.16 * shieldAnim})`);
+    sGrad.addColorStop(1, `rgba(38, 56, 72, ${0.1 * shieldAnim})`);
     ctx.fillStyle = sGrad;
     ctx.beginPath();
     ctx.ellipse(0, -14, cageRx, cageRy, 0, Math.PI, 0);
-    ctx.lineTo(cageRx, 8);
-    ctx.lineTo(-cageRx, 8);
+    ctx.lineTo(cageRx, 9);
+    ctx.lineTo(-cageRx, 9);
     ctx.closePath();
     ctx.fill();
 
-    // Heavy iron truss arch & cross-ribs
-    ctx.strokeStyle = flash ? '#fff3d6' : '#8fa3b5';
-    ctx.lineWidth = 3.4;
+    // Outer heavy iron truss arch
+    ctx.strokeStyle = flash ? '#fff3d6' : '#9eb3c7';
+    ctx.lineWidth = 3.8;
     ctx.beginPath();
     ctx.ellipse(0, -14, cageRx, cageRy, 0, Math.PI, 0);
     ctx.stroke();
 
-    ctx.strokeStyle = '#26303b';
-    ctx.lineWidth = 2.0;
-    for (let r = -3; r <= 3; r++) {
-      const ang = Math.PI + ((r + 3.5) / 7) * Math.PI;
+    // Inner cross-braced iron ribs
+    ctx.strokeStyle = '#24303c';
+    ctx.lineWidth = 2.2;
+    for (let r = -4; r <= 4; r++) {
+      const ang = Math.PI + ((r + 4.5) / 9) * Math.PI;
       const rx = Math.cos(ang) * cageRx;
       const ry = -14 + Math.sin(ang) * cageRy;
       ctx.beginPath();
       ctx.moveTo(rx, ry);
-      ctx.lineTo(rx * 0.88, 6);
+      ctx.lineTo(rx * 0.9, 8);
       ctx.stroke();
     }
-    // Horizontal reinforcement bar
-    ctx.strokeStyle = '#6c7e8f';
-    ctx.lineWidth = 2.4;
+    // Dual horizontal steel ring beams
+    ctx.strokeStyle = '#758a9e';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.moveTo(-cageRx * 0.92, -14 - cageRy * 0.42);
-    ctx.lineTo(cageRx * 0.92, -14 - cageRy * 0.42);
+    ctx.moveTo(-cageRx * 0.94, -14 - cageRy * 0.36);
+    ctx.lineTo(cageRx * 0.94, -14 - cageRy * 0.36);
+    ctx.moveTo(-cageRx * 0.74, -14 - cageRy * 0.7);
+    ctx.lineTo(cageRx * 0.74, -14 - cageRy * 0.7);
     ctx.stroke();
     ctx.restore();
   }
@@ -195,7 +345,6 @@ function drawAircraftCarrier(ctx, e, elapsed, flash) {
 // 2. LIGHT ARMORED HELICOPTER (輕甲直升機)
 // ============================================================
 function drawLightHelicopter(ctx, e, elapsed, flash) {
-  // Tail boom & tail fin
   ctx.fillStyle = flash ? '#fff0d4' : '#5f7358';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.0;
@@ -210,7 +359,6 @@ function drawLightHelicopter(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Spinning tail rotor
   const tSpin = Math.sin(elapsed * 55 + e.id) * 7;
   ctx.strokeStyle = '#23282e';
   ctx.lineWidth = 2.2;
@@ -219,7 +367,6 @@ function drawLightHelicopter(ctx, e, elapsed, flash) {
   ctx.lineTo(38, -11 + tSpin);
   ctx.stroke();
 
-  // Landing skids
   ctx.strokeStyle = '#2c333a';
   ctx.lineWidth = 2.2;
   ctx.beginPath();
@@ -229,7 +376,6 @@ function drawLightHelicopter(ctx, e, elapsed, flash) {
   ctx.moveTo(8, 7); ctx.lineTo(10, 13);
   ctx.stroke();
 
-  // Fuselage pod
   ctx.fillStyle = flash ? '#fff3d6' : '#6c8264';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.2;
@@ -238,7 +384,6 @@ function drawLightHelicopter(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Tinted front cockpit canopy
   ctx.fillStyle = '#7ce5ff';
   ctx.beginPath();
   ctx.ellipse(-15, -2, 9, 6.5, -0.15, Math.PI * 0.65, Math.PI * 1.95);
@@ -246,7 +391,6 @@ function drawLightHelicopter(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Main rotor mast & high-speed spinning blades
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.6;
   ctx.beginPath();
@@ -274,7 +418,6 @@ function drawLightHelicopter(ctx, e, elapsed, flash) {
 // 3. FIGHTER JET (戰鬥機)
 // ============================================================
 function drawFighterJet(ctx, e, elapsed, flash) {
-  // Afterburner flame behind tail
   const flameLen = 10 + Math.sin(elapsed * 48 + e.id) * 4;
   ctx.fillStyle = '#ff9800';
   ctx.beginPath();
@@ -284,7 +427,6 @@ function drawFighterJet(ctx, e, elapsed, flash) {
   ctx.closePath();
   ctx.fill();
 
-  // Swept fuselage & delta wing
   ctx.fillStyle = flash ? '#fff2d6' : '#7b8a99';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.0;
@@ -292,7 +434,7 @@ function drawFighterJet(ctx, e, elapsed, flash) {
   ctx.moveTo(-32, 2);
   ctx.lineTo(-8, -5);
   ctx.lineTo(20, -5);
-  ctx.lineTo(28, -14); // vertical tail fin
+  ctx.lineTo(28, -14);
   ctx.lineTo(31, -14);
   ctx.lineTo(28, 4);
   ctx.lineTo(-20, 6);
@@ -300,7 +442,6 @@ function drawFighterJet(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Swept wing accent (crimson stripe)
   ctx.fillStyle = '#c94332';
   ctx.beginPath();
   ctx.moveTo(-4, 1);
@@ -311,7 +452,6 @@ function drawFighterJet(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Sleek cockpit canopy
   ctx.fillStyle = '#ffe082';
   ctx.beginPath();
   ctx.ellipse(-10, -4.5, 8, 3.5, -0.08, Math.PI, 0);
@@ -323,35 +463,56 @@ function drawFighterJet(ctx, e, elapsed, flash) {
 }
 
 // ============================================================
-// 4. DRONE UNIT (無人機 — 3 個為一機種)
+// 4. ENLARGED DRONE UNIT (放大版蜂群無人機 — 3 個為一機種)
 // ============================================================
 function drawDroneUnit(ctx, e, elapsed, flash) {
-  // Compact dark delta-wing UAV
-  ctx.fillStyle = flash ? '#fff3d6' : '#3a424d';
+  // Sleek enlarged dark-carbon delta-wing UAV
+  ctx.fillStyle = flash ? '#fff3d6' : '#3a4450';
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.6;
+  ctx.lineWidth = 2.0;
   ctx.beginPath();
-  ctx.moveTo(-16, 0);
-  ctx.lineTo(10, -7);
-  ctx.lineTo(14, 0);
-  ctx.lineTo(10, 7);
+  ctx.moveTo(-25, 0);
+  ctx.lineTo(-4, -9);
+  ctx.lineTo(16, -12);
+  ctx.lineTo(21, -7);
+  ctx.lineTo(18, 0);
+  ctx.lineTo(21, 7);
+  ctx.lineTo(16, 12);
+  ctx.lineTo(-4, 9);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Glowing crimson optic sensor
-  ctx.fillStyle = '#ff3d3d';
+  // Inner armored fuselage spine
+  ctx.fillStyle = '#536170';
   ctx.beginPath();
-  ctx.arc(-9, 0, 2.6, 0, Math.PI * 2);
+  ctx.ellipse(-3, 0, 14, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Wingtip crimson LED strobes
+  ctx.fillStyle = '#ff5252';
+  ctx.beginPath();
+  ctx.arc(16, -10, 2.2, 0, Math.PI * 2);
+  ctx.arc(16, 10, 2.2, 0, Math.PI * 2);
   ctx.fill();
 
-  // Tiny rear pusher prop
-  const pH = 3.5 + Math.sin(elapsed * 70 + e.id) * 2;
-  ctx.strokeStyle = '#cfd8e0';
-  ctx.lineWidth = 1.5;
+  // Prominent glowing crimson optic sensor pod
+  ctx.fillStyle = '#ff2a2a';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.moveTo(15, -pH);
-  ctx.lineTo(15, pH);
+  ctx.arc(-14, 0, 3.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Spinning rear pusher propeller
+  const pH = 5.5 + Math.sin(elapsed * 70 + e.id) * 3;
+  ctx.strokeStyle = '#cfd8e0';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.moveTo(22, -pH);
+  ctx.lineTo(22, pH);
   ctx.stroke();
 }
 
@@ -359,7 +520,6 @@ function drawDroneUnit(ctx, e, elapsed, flash) {
 // 5. HEAVY BOMBER (轟炸機 — 極慢高血量)
 // ============================================================
 function drawHeavyBomber(ctx, e, elapsed, flash) {
-  // Heavy twin-tail wide fuselage
   ctx.fillStyle = flash ? '#fff2d6' : '#4f5a66';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.3;
@@ -367,7 +527,7 @@ function drawHeavyBomber(ctx, e, elapsed, flash) {
   ctx.moveTo(-48, 2);
   ctx.quadraticCurveTo(-46, -11, -24, -12);
   ctx.lineTo(36, -10);
-  ctx.lineTo(48, -22); // tall tail fin
+  ctx.lineTo(48, -22);
   ctx.lineTo(52, -22);
   ctx.lineTo(48, 4);
   ctx.lineTo(30, 10);
@@ -377,7 +537,6 @@ function drawHeavyBomber(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Armored nose cockpit glass
   ctx.fillStyle = '#80d8ff';
   ctx.beginPath();
   ctx.ellipse(-34, -4, 9, 5, -0.1, Math.PI * 0.7, Math.PI * 1.9);
@@ -385,7 +544,6 @@ function drawHeavyBomber(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Heavy engine nacelle + spinning twin prop
   ctx.fillStyle = '#2f3740';
   ctx.fillRect(-14, 4, 24, 9);
   ctx.strokeRect(-14, 4, 24, 9);
@@ -397,7 +555,6 @@ function drawHeavyBomber(ctx, e, elapsed, flash) {
   ctx.lineTo(-16, 8.5 + pH);
   ctx.stroke();
 
-  // Red bomb-bay stripes
   ctx.fillStyle = '#b5392a';
   ctx.fillRect(-8, -5, 32, 6);
   ctx.strokeRect(-8, -5, 32, 6);
@@ -406,10 +563,9 @@ function drawHeavyBomber(ctx, e, elapsed, flash) {
 }
 
 // ============================================================
-// 6. ESCORT INTERCEPTOR JET (護衛機 — 塔前攔截保護其他機種)
+// 6. ESCORT INTERCEPTOR JET (護衛機 — 2 個為一機種)
 // ============================================================
 function drawEscortJet(ctx, e, elapsed, flash) {
-  // Glowing forward cyan deflector shield arc!
   const pulse = 0.55 + Math.sin(elapsed * 14 + e.id) * 0.25;
   ctx.strokeStyle = `rgba(100, 232, 255, ${pulse})`;
   ctx.lineWidth = 3.2;
@@ -417,7 +573,6 @@ function drawEscortJet(ctx, e, elapsed, flash) {
   ctx.arc(-14, 0, 22, Math.PI * 0.68, Math.PI * 1.32);
   ctx.stroke();
 
-  // Crisp cyan-white armored interceptor body
   ctx.fillStyle = flash ? '#ffffff' : '#e3f4fc';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.0;
@@ -433,7 +588,6 @@ function drawEscortJet(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Cyan wing trim
   ctx.fillStyle = '#29b6f6';
   ctx.beginPath();
   ctx.moveTo(-4, 0);
@@ -444,7 +598,6 @@ function drawEscortJet(ctx, e, elapsed, flash) {
   ctx.fill();
   ctx.stroke();
 
-  // Visor cockpit
   ctx.fillStyle = '#0288d1';
   ctx.beginPath();
   ctx.ellipse(-8, -4, 7, 3.2, -0.05, Math.PI, 0);
@@ -456,7 +609,86 @@ function drawEscortJet(ctx, e, elapsed, flash) {
 }
 
 // ============================================================
-// 7. 3-STAGE SEA FIREPOWER ZONE DIVIDERS (海面三階段火力分區標示)
+// 7. AWACS RADAR PLANE (預警雷達機 — 懸停中場提供閃避指引)
+// ============================================================
+function drawRadarPlane(ctx, e, elapsed, flash) {
+  // Expanding translucent emerald-cyan radar guidance scan pulses!
+  for (let r = 0; r < 2; r++) {
+    const phase = (elapsed * 0.85 + r * 0.5) % 1;
+    const rad = 22 + phase * 68;
+    const alpha = (1 - phase) * 0.42;
+    ctx.strokeStyle = `rgba(0, 230, 118, ${alpha})`;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(0, -14, rad, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Twin-tail AWACS fuselage
+  ctx.fillStyle = flash ? '#ffffff' : '#cfdbe6';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-40, 2);
+  ctx.quadraticCurveTo(-36, -9, -16, -9);
+  ctx.lineTo(30, -7);
+  ctx.lineTo(40, -18);
+  ctx.lineTo(44, -18);
+  ctx.lineTo(40, 4);
+  ctx.lineTo(24, 9);
+  ctx.lineTo(-26, 9);
+  ctx.quadraticCurveTo(-40, 8, -40, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Emerald tactical trim stripe
+  ctx.fillStyle = '#00c853';
+  ctx.fillRect(-20, -1, 48, 4.5);
+
+  // Cockpit windows
+  ctx.fillStyle = '#69f0ae';
+  ctx.beginPath();
+  ctx.ellipse(-28, -3, 8, 4, -0.1, Math.PI * 0.7, Math.PI * 1.9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Dorsal pylon & iconic rotating AWACS saucer radome!
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(-4, -9); ctx.lineTo(-6, -19);
+  ctx.moveTo(8, -8); ctx.lineTo(10, -19);
+  ctx.stroke();
+
+  ctx.fillStyle = '#263238';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.ellipse(2, -20, 22, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Rotating bright emerald scan stripe across the radome saucer
+  const stripeX = Math.sin(elapsed * 6.5) * 16;
+  ctx.fillStyle = '#00e676';
+  ctx.fillRect(2 + stripeX - 3, -24, 6, 8);
+
+  // Spinning wing turboprop
+  const pH = 6 + Math.sin(elapsed * 52 + e.id) * 3;
+  ctx.strokeStyle = '#37474f';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-10, 6 - pH);
+  ctx.lineTo(-10, 6 + pH);
+  ctx.stroke();
+
+  if (e.hp < e.maxHp) drawMiniBar(ctx, 0, -34, 52, 5, e.hp / e.maxHp, '#00e676');
+}
+
+// ============================================================
+// 8. 3-STAGE SEA FIREPOWER ZONE DIVIDERS (海面三階段火力分區標示)
 // ============================================================
 export function drawSeaFirepowerZones(ctx, L, state, getWaveY) {
   const seaLeft = L.towerX + L.towerW * 0.5 + 10;
@@ -466,7 +698,6 @@ export function drawSeaFirepowerZones(ctx, L, state, getWaveY) {
   const mult = state.firepowerMult || 1;
 
   ctx.save();
-  // Subtle translucent highlight band on the active threat zone
   if (mult >= 2) {
     const bandX = mult === 3 ? seaLeft : z1X;
     const bandW = seaW / 3;
@@ -477,10 +708,9 @@ export function drawSeaFirepowerZones(ctx, L, state, getWaveY) {
     ctx.fillRect(bandX, L.seaY - 10, bandW, 52);
   }
 
-  // Two floating water buoys marking the 1/3 and 2/3 bay dividers
   const markers = [
-    { x: z1X, label: '×3 | ×2', active: mult === 3 },
-    { x: z2X, label: '×2 | ×1', active: mult === 2 },
+    { x: z1X, active: mult === 3 },
+    { x: z2X, active: mult === 2 },
   ];
   for (let i = 0; i < markers.length; i++) {
     const m = markers[i];
@@ -494,7 +724,6 @@ export function drawSeaFirepowerZones(ctx, L, state, getWaveY) {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Small floating buoy bobbing on the wave
     ctx.fillStyle = m.active ? '#ffca28' : '#e57373';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 1.4;

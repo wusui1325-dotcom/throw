@@ -1,8 +1,8 @@
 // ============================================================
 // THROW — Infinite 3-Stone Stress-Relief Mode Rush AI
 // Handles Rush Sea/Air Units, Light Helicopter, Aircraft Carrier
-// Boss (Retractable Special Cage + 2s Squadron Launch Window),
-// and Escort Jet Active Projectile Interception!
+// Boss (Retractable Special Cage + 2s 5-Squadron Launch Window),
+// Escort Jet Interception, and AWACS Radar Plane Guidance Evasion!
 // ============================================================
 
 import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.2';
@@ -27,8 +27,7 @@ export function pickRushSpawnY(cfg, L) {
 function startCarrierLaunchWindow(e) {
   e.carrierLaunchTimer = 2.0;
   e.carrierShieldRetracted = true;
-  e.sq1Released = false;
-  e.sq2Released = false;
+  e.sqReleasedCount = 0;
   e.carrierHasLaunchedOnce = true;
 }
 
@@ -36,12 +35,16 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
   const towerRightEdge = L.towerX + L.towerW * 0.5;
   const defeatLineX = towerRightEdge + 10;
   const towerMidY = L.towerTopY + (L.towerBaseY - L.towerTopY) * 0.52;
+  const airBand = getRushAirBand(L);
 
-  // Pre-check if any carrier-launched attacking aircraft are alive
+  // Pre-check carrier attacking squadrons and active AWACS Radar Plane
   let aliveCarrierAttackers = 0;
+  let hasAliveRadar = false;
   for (let i = 0; i < state.enemies.length; i++) {
     const o = state.enemies[i];
-    if (!o.dead && o.cfg.isAttackSquadron) aliveCarrierAttackers++;
+    if (o.dead) continue;
+    if (o.cfg.isAttackSquadron) aliveCarrierAttackers++;
+    if (o.cfg.isRadar) hasAliveRadar = true;
   }
 
   for (let i = 0; i < state.enemies.length; i++) {
@@ -58,7 +61,7 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     if (e.cfg.isBossCarrier) {
       const waveY = getWaveY(e.x);
       const waveSlope = (getWaveY(e.x + 18) - getWaveY(e.x - 18)) / 36;
-      const parkX = L.isPortrait ? (L.worldW - 116) : (L.worldW - 134);
+      const parkX = L.isPortrait ? (L.worldW - 122) : (L.worldW - 142);
       stepShipBuoyancy(e, waveY, waveSlope, dt, parkX - 18, L.worldW + 280);
 
       if (!e.carrierArrived) {
@@ -73,18 +76,15 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
         e.x += (parkX - e.x) * Math.min(1, dt * 3.5);
 
         if ((e.carrierLaunchTimer || 0) > 0) {
-          // Mechanism 2 active (2.0s): Retract Special Iron Cage & release 2 squadrons!
+          // Mechanism 2 active (2.0s): Retract Special Iron Cage & release 5 squadrons!
           e.carrierLaunchTimer = Math.max(0, e.carrierLaunchTimer - dt);
           e.carrierShieldRetracted = true;
           e.carrierShieldAnim = Math.max(0, (e.carrierShieldAnim ?? 1) - dt * 4.8);
 
-          if (!e.sq1Released && e.carrierLaunchTimer <= 1.75) {
-            e.sq1Released = true;
-            if (fx.launchCarrierSquadron) fx.launchCarrierSquadron(e, 1);
-          }
-          if (!e.sq2Released && e.carrierLaunchTimer <= 0.75) {
-            e.sq2Released = true;
-            if (fx.launchCarrierSquadron) fx.launchCarrierSquadron(e, 2);
+          e.sqReleasedCount = e.sqReleasedCount || 0;
+          while (e.sqReleasedCount < 5 && e.carrierLaunchTimer <= 1.92 - e.sqReleasedCount * 0.42) {
+            e.sqReleasedCount += 1;
+            if (fx.launchCarrierSquadron) fx.launchCarrierSquadron(e, e.sqReleasedCount);
           }
 
           if (e.carrierLaunchTimer <= 0) {
@@ -117,7 +117,41 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     }
 
     // ========================================================
-    // B. ESCORT INTERCEPTOR JET AI (NON-ATTACKING BODYGUARD!)
+    // B. AWACS RADAR PLANE AI (HOVERS MID-FIELD + GUIDES EVASION!)
+    // ========================================================
+    if (e.cfg.isRadar) {
+      const hoverX = towerRightEdge + (L.worldW - towerRightEdge) * 0.5;
+      const hoverY = clamp(airBand.minY + (airBand.maxY - airBand.minY) * 0.34, airBand.minY + 10, airBand.maxY - 20);
+      const orbitX = hoverX + Math.cos(e.bobPhase * 0.45) * (L.isPortrait ? 26 : 42);
+      const orbitY = hoverY + Math.sin(e.bobPhase * 0.72) * 14;
+
+      if (Math.abs(e.surgeVx || 0) > 0.5) {
+        e.x = clamp(e.x + e.surgeVx * dt, towerRightEdge + 60, L.worldW + 200);
+        e.surgeVx *= Math.exp(-4.0 * dt);
+      } else {
+        e.surgeVx = 0;
+      }
+
+      const dx = orbitX - e.x;
+      const dy = orbitY - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const move = Math.min(dist, e.speed * 1.15 * enemyDt);
+      e.x += (dx / dist) * move;
+      e.y += (dy / dist) * move;
+      e.cruiseY = e.y;
+      e.listAngle = clamp((dy / Math.max(40, dist)) * 0.22, -0.22, 0.22);
+
+      const dmgRatioR = 1 - clamp(e.hp / Math.max(1, e.maxHp), 0, 1);
+      if (dmgRatioR > 0.45 && Math.random() < dt * 4.5) {
+        fx.spawnParticles(e.x, e.y - 4, 1, {
+          color: 'rgba(65, 60, 56, 0.58)', speed: 32, gravity: -54, size: 5, life: 0.72,
+        });
+      }
+      continue;
+    }
+
+    // ========================================================
+    // C. ESCORT INTERCEPTOR JET AI (NON-ATTACKING BODYGUARD!)
     // ========================================================
     if (e.cfg.isEscort) {
       const patrolX = towerRightEdge + (L.isPortrait ? 84 : 112) + ((e.id % 3) * 26);
@@ -150,16 +184,14 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
       for (let pIdx = 0; pIdx < projs.length; pIdx++) {
         const p = projs[pIdx];
         if (p.vx <= 40 || p.x < towerRightEdge + 20) continue;
-        // Check if this projectile is approaching any alive non-escort aircraft
         for (let aIdx = 0; aIdx < state.enemies.length; aIdx++) {
           const ally = state.enemies[aIdx];
           if (ally.dead || ally === e || !ally.cfg.air || ally.cfg.isEscort) continue;
-          if (ally.x < p.x - 10) continue; // projectile already passed ally
+          if (ally.x < p.x - 10) continue;
           const dxA = ally.x - p.x;
           const dyA = ally.y - p.y;
           const distA = Math.hypot(dxA, dyA);
           if (distA > 290) continue;
-          // Project stone position slightly ahead between stone and ally
           const leadT = clamp(distA / Math.max(240, Math.hypot(p.vx, p.vy)), 0.06, 0.28);
           const ix = clamp(p.x + p.vx * leadT * 0.72, towerRightEdge + 52, L.worldW - 45);
           const iy = clamp(p.y + p.vy * leadT * 0.72, 95, L.seaY - 95);
@@ -185,9 +217,35 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     }
 
     // ========================================================
-    // C. AIR UNITS PHYSICS (BALLOONS vs POWERED AIRCRAFT)
+    // D. AIR UNITS PHYSICS (BALLOONS vs POWERED AIRCRAFT)
     // ========================================================
     if (e.cfg.air) {
+      let radarJukeDir = 0;
+      // Radar Plane Guidance: subtle evasive body-movement ("身法略微躲避") for all aircraft!
+      if (hasAliveRadar && !e.crashing && !e.descendingToTower) {
+        const projs = state.playerProjs || [];
+        let nearestThreatDist = Infinity;
+        let threatPredY = e.y;
+        for (let pIdx = 0; pIdx < projs.length; pIdx++) {
+          const p = projs[pIdx];
+          if (p.vx <= 30) continue;
+          const dxP = e.x - p.x;
+          if (dxP < 12 || dxP > 215) continue;
+          const tHit = dxP / Math.max(120, p.vx);
+          const predY = p.y + p.vy * tHit + 0.5 * 520 * tHit * tHit;
+          if (Math.abs(predY - e.y) < 42 && dxP < nearestThreatDist) {
+            nearestThreatDist = dxP;
+            threatPredY = predY;
+          }
+        }
+        if (nearestThreatDist < Infinity) {
+          radarJukeDir = (e.y <= threatPredY) ? -1 : 1;
+          // Slight evasive nudge — nimble but not impossible to hit
+          const jukeSpeed = e.cfg.isAircraft ? 102 : 58;
+          e.cruiseY = clamp(e.cruiseY + radarJukeDir * jukeSpeed * dt, airBand.minY, airBand.maxY);
+        }
+      }
+
       if (e.cfg.isAircraft) {
         // Powered aircraft (Heli / Fighter / Drone / Heavy Bomber): crisp flight & smooth altitude tracking
         if (Math.abs(e.surgeVx || 0) > 0.5) {
@@ -197,9 +255,11 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
           e.surgeVx = 0;
         }
         const desiredY = e.cruiseY + Math.sin(e.bobPhase) * 4;
-        e.y += (desiredY - e.y) * Math.min(1, dt * 6.5);
-        const targetPitch = e.descendingToTower ? -0.18 : Math.cos(e.bobPhase) * 0.04;
-        e.listAngle = (e.listAngle || 0) + (targetPitch - (e.listAngle || 0)) * Math.min(1, dt * 6);
+        e.y += (desiredY - e.y) * Math.min(1, dt * (radarJukeDir !== 0 ? 9.0 : 6.5));
+        const targetPitch = e.descendingToTower
+          ? -0.18
+          : (radarJukeDir !== 0 ? radarJukeDir * 0.16 : Math.cos(e.bobPhase) * 0.04);
+        e.listAngle = (e.listAngle || 0) + (targetPitch - (e.listAngle || 0)) * Math.min(1, dt * 7);
       } else {
         stepAirshipPhysics(e, e.cruiseY, dt, towerRightEdge - 40, L.worldW + 220, state.windX || 0);
 
