@@ -82,7 +82,7 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
           e.carrierShieldAnim = Math.max(0, (e.carrierShieldAnim ?? 1) - dt * 4.8);
 
           e.sqReleasedCount = e.sqReleasedCount || 0;
-          while (e.sqReleasedCount < 5 && e.carrierLaunchTimer <= 4.85 - e.sqReleasedCount * 0.95) {
+          while (e.sqReleasedCount < 15 && e.carrierLaunchTimer <= 4.92 - e.sqReleasedCount * 0.32) {
             e.sqReleasedCount += 1;
             if (fx.launchCarrierSquadron) fx.launchCarrierSquadron(e, e.sqReleasedCount);
           }
@@ -154,8 +154,8 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     // C. ESCORT INTERCEPTOR JET AI (NON-ATTACKING BODYGUARD!)
     // ========================================================
     if (e.cfg.isEscort) {
-      const patrolX = towerRightEdge + (L.isPortrait ? 84 : 112) + ((e.id % 3) * 26);
-      const patrolY = clamp(L.towerTopY - 22 + ((e.id % 3) * 32), 115, L.seaY - 150);
+      const patrolX = towerRightEdge + (L.isPortrait ? 76 : 104) + ((e.id % 4) * 24);
+      const patrolY = clamp(airBand.minY + ((e.id % 7) / 6) * (airBand.maxY - airBand.minY), 108, L.seaY - 125);
 
       // Phase 1: Sprint rapidly to front of tower first!
       if (!e.escortReachedFront) {

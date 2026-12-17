@@ -30,13 +30,13 @@ import {
 } from '../damage.js?v=5.0';
 import {
   getRushAirBand, pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.7';
+} from './enemy_ai_rush.js?v=1.8';
 import {
   INF_EXTRA_ENEMIES, CARRIER_SQUADRON_POOL,
-} from './inf_entities.js?v=1.7';
+} from './inf_entities.js?v=1.8';
 import {
   drawInfSpecialEntity, drawSeaFirepowerZones,
-} from './inf_renderer.js?v=1.7';
+} from './inf_renderer.js?v=1.8';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -1231,25 +1231,24 @@ function launchCarrierSquadron(carrier, sqNum) {
     const pick = pool[Math.floor(Math.random() * pool.length)];
     const targetCruiseY = minY + Math.random() * (maxY - minY);
     if (pick === 'droneUnit') {
-      // 3 larger drones count as 1 aircraft type (V-formation)
-      const offsets = [
-        { dx: 0, dy: 0 },
-        { dx: 44, dy: -30 },
-        { dx: 44, dy: 30 },
-      ];
-      for (let d = 0; d < offsets.length; d++) {
-        const unit = spawnEnemy('droneUnit', deckX + offsets[d].dx, deckY + offsets[d].dy, true);
-        if (unit) unit.cruiseY = clamp(targetCruiseY + offsets[d].dy, minY, maxY);
+      // 10 scattered drones count as 1 aircraft type, dispersed across sky altitude & horizontal spacing!
+      for (let d = 0; d < 10; d++) {
+        const dx = (Math.random() - 0.2) * 165;
+        const dy = (Math.random() - 0.5) * 140;
+        const unit = spawnEnemy('droneUnit', deckX + dx, clamp(deckY + dy, minY, L.seaY - 60), true);
+        if (unit) {
+          unit.cruiseY = clamp(minY + Math.random() * (maxY - minY), minY, maxY);
+        }
       }
     } else if (pick === 'escortJet') {
-      // 2 escort jets count as 1 aircraft type (wingman pair)
-      const pair = [
-        { dx: 0, dy: -14 },
-        { dx: 22, dy: 14 },
-      ];
-      for (let eIdx = 0; eIdx < pair.length; eIdx++) {
-        const unit = spawnEnemy('escortJet', deckX + pair[eIdx].dx, deckY + pair[eIdx].dy, true);
-        if (unit) unit.cruiseY = clamp(targetCruiseY + pair[eIdx].dy, minY, maxY);
+      // 7 high-HP ultra-fast escort jets count as 1 aircraft type!
+      for (let eIdx = 0; eIdx < 7; eIdx++) {
+        const dx = (eIdx % 4) * 20 + (Math.random() - 0.5) * 18;
+        const dy = (eIdx - 3) * 18;
+        const unit = spawnEnemy('escortJet', deckX + dx, clamp(deckY + dy, minY, L.seaY - 65), true);
+        if (unit) {
+          unit.cruiseY = clamp(minY + (eIdx / 6) * (maxY - minY), minY, maxY);
+        }
       }
     } else {
       const unit = spawnEnemy(pick, deckX + slot * 16, deckY - slot * 8, true);
