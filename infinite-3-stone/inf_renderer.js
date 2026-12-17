@@ -737,3 +737,87 @@ export function drawSeaFirepowerZones(ctx, L, state, getWaveY) {
   }
   ctx.restore();
 }
+// ============================================================
+// 9. BOSS TIME AUXILIARY TOWER CANNONS (塔身上下雙機砲)
+// ============================================================
+export function drawBossTowerAuxCannons(ctx, L, state) {
+  const anim = state.bossCannonsAnim || 0;
+  if (anim <= 0.02 || state.collapsing) return;
+
+  const towerH = L.towerBaseY - L.towerTopY;
+  const wallX = L.towerX + L.towerW * 0.45;
+  const mounts = [
+    { x: wallX, y: L.towerTopY + towerH * 0.28 },
+    { x: wallX, y: L.towerTopY + towerH * 0.68 },
+  ];
+  const recoil = (state.catapultRecoil || 0) * 6.5;
+
+  ctx.save();
+  for (let i = 0; i < mounts.length; i++) {
+    const m = mounts[i];
+    const ext = anim * 18;
+    const tx = state.pointerWorldX || (L.worldW * 0.65);
+    const ty = state.pointerWorldY || (L.seaY - 60);
+    const rawAng = Math.atan2(ty - m.y, Math.max(40, tx - (m.x + ext)));
+    const aimAng = Math.max(-1.05, Math.min(0.65, rawAng));
+
+    ctx.save();
+    ctx.translate(m.x, m.y);
+
+    // Armored wall hatch & golden-bronze hydraulic bracket
+    ctx.fillStyle = '#3c454f';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.0;
+    ctx.fillRect(-5, -13, 10, 26);
+    ctx.strokeRect(-5, -13, 10, 26);
+
+    // Sliding extension arm
+    ctx.fillStyle = '#c89b3c';
+    ctx.fillRect(2, -5.5, ext, 11);
+    ctx.strokeRect(2, -5.5, ext, 11);
+
+    // Rotating triple-barrel naval turret
+    ctx.translate(ext, 0);
+    ctx.rotate(aimAng);
+
+    // Three parallel bronze barrels matching the Triple Royal Naval Cannon
+    const barrelY = [-5.5, 0, 5.5];
+    for (let b = 0; b < barrelY.length; b++) {
+      const by = barrelY[b];
+      ctx.fillStyle = b === 1 ? '#6b5332' : '#4f3d26';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(2 - recoil, by - 2.4, 24, 4.8);
+      ctx.strokeRect(2 - recoil, by - 2.4, 24, 4.8);
+      // Flared muzzle ring
+      ctx.fillStyle = '#d4a64a';
+      ctx.fillRect(23 - recoil, by - 3.1, 4, 6.2);
+      ctx.strokeRect(23 - recoil, by - 3.1, 4, 6.2);
+    }
+
+    // Turret breech housing & glowing boss-overdrive core
+    ctx.fillStyle = '#363d46';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff7043';
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Muzzle flash burst on firing
+    if ((state.catapultRecoil || 0) > 0.55) {
+      ctx.fillStyle = 'rgba(255, 224, 102, 0.85)';
+      ctx.beginPath();
+      ctx.arc(30 - recoil, 0, 7 * state.catapultRecoil, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+  ctx.restore();
+}

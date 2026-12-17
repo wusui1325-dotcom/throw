@@ -30,13 +30,13 @@ import {
 } from '../damage.js?v=5.0';
 import {
   getRushAirBand, pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.8';
+} from './enemy_ai_rush.js?v=1.9';
 import {
   INF_EXTRA_ENEMIES, CARRIER_SQUADRON_POOL,
-} from './inf_entities.js?v=1.8';
+} from './inf_entities.js?v=1.9';
 import {
-  drawInfSpecialEntity, drawSeaFirepowerZones,
-} from './inf_renderer.js?v=1.8';
+  drawInfSpecialEntity, drawSeaFirepowerZones, drawBossTowerAuxCannons,
+} from './inf_renderer.js?v=1.9';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -312,6 +312,7 @@ function createInitialState() {
     bossCycleElapsed: 0,
     bossActive: false,
     bossEntityId: null,
+    bossCannonsAnim: 0,
     preBossWeatherIdx: 1,
     firepowerMult: 1,
     hasSpawnedAny: false,
@@ -405,9 +406,18 @@ function computeLiveFirepowerMult() {
 
 // High-precision shooting-method ballistic solver (converges < 0.5px under drag + wind + gravity,
 // including steep downward shots right in front of the tower!)
-function solveAutoBallistic(tx, ty) {
-  const sx = L.catapultX + 12;
-  const sy = L.catapultY - 12;
+function getBossAuxCannonOrigins() {
+  const towerH = L.towerBaseY - L.towerTopY;
+  const mx = L.towerX + L.towerW * 0.45 + 34;
+  return [
+    { x: mx, y: L.towerTopY + towerH * 0.28 },
+    { x: mx, y: L.towerTopY + towerH * 0.68 },
+  ];
+}
+
+function solveAutoBallistic(tx, ty, originX = null, originY = null) {
+  const sx = originX !== null ? originX : (L.catapultX + 12);
+  const sy = originY !== null ? originY : (L.catapultY - 12);
   const clampedTx = Math.max(sx + 26, tx);
   const clampedTy = clamp(ty, 40, L.seaY + 26);
 
@@ -1241,13 +1251,13 @@ function launchCarrierSquadron(carrier, sqNum) {
         }
       }
     } else if (pick === 'escortJet') {
-      // 7 high-HP ultra-fast escort jets count as 1 aircraft type!
-      for (let eIdx = 0; eIdx < 7; eIdx++) {
-        const dx = (eIdx % 4) * 20 + (Math.random() - 0.5) * 18;
-        const dy = (eIdx - 3) * 18;
+      // 3 medium-high HP ultra-fast escort jets count as 1 aircraft type!
+      for (let eIdx = 0; eIdx < 3; eIdx++) {
+        const dx = eIdx * 22 + (Math.random() - 0.5) * 14;
+        const dy = (eIdx - 1) * 24;
         const unit = spawnEnemy('escortJet', deckX + dx, clamp(deckY + dy, minY, L.seaY - 65), true);
         if (unit) {
-          unit.cruiseY = clamp(minY + (eIdx / 6) * (maxY - minY), minY, maxY);
+          unit.cruiseY = clamp(minY + ((eIdx + 0.5) / 3) * (maxY - minY), minY, maxY);
         }
       }
     } else {
@@ -1296,57 +1306,69 @@ function fireAtPoint(tx, ty) {
   }
 
   const dmg = getProjectileDamage(def, FIXED_TRIPLE_LEVEL);
-  const sx = L.catapultX + 12;
-  const sy = L.catapultY - 12;
-
-  const baseVx = sol.vx * ln.speedMult;
-  const baseVy = sol.vy * ln.speedMult;
   // Real-time 3-Stage Sea Firepower Escalation: 1x (Right) -> 2x (Mid) -> 3x (Left)!
   const fpMult = computeLiveFirepowerMult();
   state.firepowerMult = fpMult;
   const baseVolley = 3 + ln.extraShots; // 5 stones base
-  const totalVolley = baseVolley * fpMult; // 5 / 10 / 15 parallel stones!
+  const totalVolley = baseVolley * fpMult; // 5 / 10 / 15 parallel stones per cannon!
 
-  // Keep projectile pool bounded for silky 60fps even at 3x parallel firepower
-  if (state.playerProjs.length + totalVolley > 320) {
-    state.playerProjs.splice(0, state.playerProjs.length + totalVolley - 320);
+  // During Boss Time, upper & lower tower auxiliary cannons sprout and fire in sync with identical firepower!
+  const cannons = [
+    { x: L.catapultX + 12, y: L.catapultY - 12, sol },
+  ];
+  if (state.bossActive) {
+    const auxOrigins = getBossAuxCannonOrigins();
+    for (let a = 0; a < auxOrigins.length; a++) {
+      const o = auxOrigins[a];
+      cannons.push({ x: o.x, y: o.y, sol: solveAutoBallistic(tx, ty, o.x, o.y) });
+    }
   }
 
-  for (let k = 0; k < totalVolley; k++) {
-    const frac = totalVolley > 1 ? (k / (totalVolley - 1) - 0.5) : 0;
-    const isCenter = Math.abs(frac) < 0.001;
-    // Center stone hits exact clicked pixel; parallel streams fan out cleanly!
-    const jitterVx = isCenter ? 0 : (Math.random() - 0.5) * (24 + (fpMult - 1) * 14);
-    const jitterVy = isCenter ? 0 : (Math.random() - 0.5) * (28 + (fpMult - 1) * 14);
-    const spreadVx = baseVx * (1 + frac * 0.26) + jitterVx;
-    const spreadVy = baseVy * (1 + frac * 0.18) + frac * 145 + jitterVy;
-    state.playerProjs.push({
-      type: 'triple',
-      x: sx, y: sy, prevX: sx, prevY: sy,
-      vx: spreadVx, vy: spreadVy,
-      r: def.radius,
-      mass: def.mass || 0.78,
-      drag: def.drag || 0.00024,
-      restitution: def.restitution || 0.52,
-      dmgType: def.dmgType || 'blunt',
-      armorPen: def.armorPen || 0.08,
-      canSkip: true,
-      skipCount: 0,
-      bounces: 0,
-      damage: dmg,
-      aoe: 0,
-      pierceLeft: 1,
-      hitIds: new Set(),
-      burnDps: 0,
-      burnDur: 0,
-      freezeDur: 0,
-      splitDone: false,
-      rot: 0,
-      omega: 8.5,
-      trail: [],
-      hasHitAnything: false,
-      isShard: false,
-    });
+  const grandTotal = totalVolley * cannons.length;
+  const maxPool = state.bossActive ? 640 : 320;
+  if (state.playerProjs.length + grandTotal > maxPool) {
+    state.playerProjs.splice(0, state.playerProjs.length + grandTotal - maxPool);
+  }
+
+  for (let c = 0; c < cannons.length; c++) {
+    const cn = cannons[c];
+    const baseVx = cn.sol.vx * ln.speedMult;
+    const baseVy = cn.sol.vy * ln.speedMult;
+    for (let k = 0; k < totalVolley; k++) {
+      const frac = totalVolley > 1 ? (k / (totalVolley - 1) - 0.5) : 0;
+      const isCenter = Math.abs(frac) < 0.001;
+      const jitterVx = isCenter ? 0 : (Math.random() - 0.5) * (24 + (fpMult - 1) * 14);
+      const jitterVy = isCenter ? 0 : (Math.random() - 0.5) * (28 + (fpMult - 1) * 14);
+      const spreadVx = baseVx * (1 + frac * 0.26) + jitterVx;
+      const spreadVy = baseVy * (1 + frac * 0.18) + frac * 145 + jitterVy;
+      state.playerProjs.push({
+        type: 'triple',
+        x: cn.x, y: cn.y, prevX: cn.x, prevY: cn.y,
+        vx: spreadVx, vy: spreadVy,
+        r: def.radius,
+        mass: def.mass || 0.78,
+        drag: def.drag || 0.00024,
+        restitution: def.restitution || 0.52,
+        dmgType: def.dmgType || 'blunt',
+        armorPen: def.armorPen || 0.08,
+        canSkip: true,
+        skipCount: 0,
+        bounces: 0,
+        damage: dmg,
+        aoe: 0,
+        pierceLeft: 1,
+        hitIds: new Set(),
+        burnDps: 0,
+        burnDur: 0,
+        freezeDur: 0,
+        splitDone: false,
+        rot: 0,
+        omega: 8.5,
+        trail: [],
+        hasHitAnything: false,
+        isShard: false,
+      });
+    }
   }
   return true;
 }
@@ -1497,6 +1519,11 @@ function update(dt) {
   if (state.comboTimer > 0) { state.comboTimer -= dt; if (state.comboTimer <= 0) resetCombo(); }
   if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 30);
   if (state.catapultRecoil > 0) state.catapultRecoil = Math.max(0, state.catapultRecoil - dt * 5.2);
+  if (state.bossActive) {
+    state.bossCannonsAnim = Math.min(1, (state.bossCannonsAnim || 0) + dt * 3.2);
+  } else if ((state.bossCannonsAnim || 0) > 0) {
+    state.bossCannonsAnim = Math.max(0, state.bossCannonsAnim - dt * 3.2);
+  }
 
   const rushMult = state.rushTimer > 0 ? 2.5 : 1.0;
   if (state.rushTimer > 0) state.rushTimer = Math.max(0, state.rushTimer - dt);
@@ -1778,7 +1805,10 @@ function render() {
   drawBaySurfaceBack(ctx, L, state);
 
   drawCastleTower(ctx, L, state);
-  if (!state.collapsing) drawCatapultAndDefender(ctx, L, state);
+  if (!state.collapsing) {
+    drawCatapultAndDefender(ctx, L, state);
+    drawBossTowerAuxCannons(ctx, L, state);
+  }
 
   drawSeaFirepowerZones(ctx, L, state, getWaveY);
   drawSinkingShips(ctx, state, state.windX);
