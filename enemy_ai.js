@@ -30,8 +30,8 @@ export function pickTacticalSlot(cfg, state, L) {
 
   const minX = towerEdge + bayW * fMin;
   const maxX = towerEdge + bayW * fMax;
-  const minY = 122;
-  const maxY = L.seaY - (L.isPortrait ? 245 : 275);
+  const minY = L.isPortrait ? Math.max(150, L.seaY - 375) : 122;
+  const maxY = L.seaY - (L.isPortrait ? 185 : 275);
 
   let bestX = minX + Math.random() * (maxX - minX);
   let bestY = cfg.air ? (minY + Math.random() * (maxY - minY)) : L.seaY;
@@ -487,7 +487,7 @@ export function stepEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
       const drift = (Math.random() < 0.5 ? -1 : 1) * (36 + Math.random() * 44);
       e.stopX = clamp(e.stopX + drift, minBoundX + 18, maxBoundX - 18);
       if (e.cfg.air) {
-        e.cruiseY = clamp(e.cruiseY + (Math.random() - 0.5) * 44, 125, L.seaY - 265);
+        e.cruiseY = clamp(e.cruiseY + (Math.random() - 0.5) * 44, L.isPortrait ? Math.max(150, L.seaY - 375) : 125, L.seaY - (L.isPortrait ? 185 : 265));
       }
     }
   }

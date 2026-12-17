@@ -6,11 +6,21 @@
 
 import { clamp, stepShipBuoyancy, stepAirshipPhysics } from '../physics.js?v=5.0';
 
+export function getRushAirBand(L) {
+  if (L.isPortrait) {
+    const maxY = L.seaY - 185;
+    const minY = Math.max(150, L.seaY - 375);
+    return { minY, maxY: Math.max(minY + 40, maxY) };
+  }
+  const minY = 118;
+  const maxY = L.seaY - 230;
+  return { minY, maxY: Math.max(minY + 40, maxY) };
+}
+
 export function pickRushSpawnY(cfg, L) {
   if (!cfg.air) return L.seaY;
-  const minY = 118;
-  const maxY = L.seaY - (L.isPortrait ? 210 : 230);
-  return minY + Math.random() * Math.max(40, maxY - minY);
+  const { minY, maxY } = getRushAirBand(L);
+  return minY + Math.random() * (maxY - minY);
 }
 
 export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {

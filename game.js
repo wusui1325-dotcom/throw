@@ -200,8 +200,10 @@ function resizeCanvas() {
       e.stopX = clamp(e.stopX, minS, maxS);
       if (e.stopped) e.x = clamp(e.x, minS, maxS);
       if (e.cfg.air && !e.crashing) {
-        e.cruiseY = clamp(e.cruiseY || e.y, 120, L.seaY - 240);
-        e.y = clamp(e.y, 115, L.seaY - 220);
+        const airMinY = L.isPortrait ? Math.max(150, L.seaY - 375) : 120;
+        const airMaxY = L.seaY - (L.isPortrait ? 185 : 240);
+        e.cruiseY = clamp(e.cruiseY || e.y, airMinY, airMaxY);
+        e.y = clamp(e.y, airMinY, airMaxY);
       }
     }
   }

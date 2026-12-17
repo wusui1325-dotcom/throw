@@ -29,8 +29,8 @@ import {
   calculateKineticDamage, createCastleStructure, syncCastleTotalHp,
 } from '../damage.js?v=5.0';
 import {
-  pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.1';
+  getRushAirBand, pickRushSpawnY, stepRushEnemiesAI,
+} from './enemy_ai_rush.js?v=1.2';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -162,6 +162,17 @@ function resizeCanvas() {
   L.catapultY = L.towerTopY - 12;
 
   invalidateBackdropCache();
+
+  if (state && state.enemies) {
+    const { minY, maxY } = getRushAirBand(L);
+    for (let i = 0; i < state.enemies.length; i++) {
+      const e = state.enemies[i];
+      if (e.cfg.air && !e.crashing) {
+        e.cruiseY = clamp(e.cruiseY || e.y, minY, maxY);
+        e.y = clamp(e.y, minY, maxY);
+      }
+    }
+  }
 }
 
 function screenToWorld(clientX, clientY) {
