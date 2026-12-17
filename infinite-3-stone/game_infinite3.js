@@ -30,13 +30,13 @@ import {
 } from '../damage.js?v=5.0';
 import {
   getRushAirBand, pickRushSpawnY, stepRushEnemiesAI,
-} from './enemy_ai_rush.js?v=1.6';
+} from './enemy_ai_rush.js?v=1.7';
 import {
   INF_EXTRA_ENEMIES, CARRIER_SQUADRON_POOL,
-} from './inf_entities.js?v=1.6';
+} from './inf_entities.js?v=1.7';
 import {
   drawInfSpecialEntity, drawSeaFirepowerZones,
-} from './inf_renderer.js?v=1.6';
+} from './inf_renderer.js?v=1.7';
 import {
   drawPaintedBackdrop, drawBaySurfaceBack,
   drawUnderwaterCutawayFront, drawWeatherEffects, invalidateBackdropCache,
@@ -379,7 +379,8 @@ function getProjectileDamage(def, level) {
 function getHoldFireInterval() {
   const def = getTripleDef();
   const baseReload = def.reload * getForgeReloadMult(state.forge.reload); // ~0.279s at Lv.20
-  return Math.max(0.14, baseReload * 0.62); // Snappy ~0.17s continuous barrage while held
+  const base = Math.max(0.14, baseReload * 0.62); // Snappy ~0.17s continuous barrage while held
+  return state.bossActive ? Math.max(0.065, base * 0.5) : base; // 2x fire rate during Boss Time!
 }
 // 3-Stage Sea Firepower Escalation (Real-time, applies to both clicks & auto-fire!)
 function computeLiveFirepowerMult() {
@@ -740,7 +741,7 @@ function spawnEnemy(forceType = null, originX = null, originY = null, bypassCap 
     // Aircraft Carrier Boss mechanisms & Escort state
     carrierArrived: false,
     carrierLaunchTimer: 0,
-    carrierLaunchCooldown: 7.0,
+    carrierLaunchCooldown: 12.0,
     carrierShieldRetracted: false,
     carrierShieldAnim: 1.0,
     carrierHasLaunchedOnce: false,
@@ -1233,8 +1234,8 @@ function launchCarrierSquadron(carrier, sqNum) {
       // 3 larger drones count as 1 aircraft type (V-formation)
       const offsets = [
         { dx: 0, dy: 0 },
-        { dx: 32, dy: -22 },
-        { dx: 32, dy: 22 },
+        { dx: 44, dy: -30 },
+        { dx: 44, dy: 30 },
       ];
       for (let d = 0; d < offsets.length; d++) {
         const unit = spawnEnemy('droneUnit', deckX + offsets[d].dx, deckY + offsets[d].dy, true);
@@ -1410,6 +1411,20 @@ function stepProjectilesPhysics(dt) {
 // ============================================================
 // MAIN SIMULATION UPDATE
 // ============================================================
+function enterBossTime() {
+  if (!state || state.bossActive || state.paused || state.gameOver || state.collapsing) return;
+  state.bossActive = true;
+  state.bossCycleElapsed = BOSS_CYCLE_SEC;
+  state.preBossWeatherIdx = state.weatherIdx;
+  // Force Storm Weather (暴雨) during Boss Time!
+  state.weatherIdx = 3;
+  state.targetWindX = WEATHER_STATES[3].wind;
+  state.lightningFlash = 0.3;
+  const boss = spawnEnemy('aircraftCarrier', L.worldW + 135, L.seaY, true);
+  if (boss) state.bossEntityId = boss.id;
+  updateHudDirty();
+}
+
 function update(dt) {
   if (state.paused || state.gameOver) return;
 
@@ -1446,15 +1461,7 @@ function update(dt) {
   if (!state.bossActive) {
     state.bossCycleElapsed += dt;
     if (state.bossCycleElapsed >= BOSS_CYCLE_SEC) {
-      state.bossActive = true;
-      state.bossCycleElapsed = BOSS_CYCLE_SEC;
-      state.preBossWeatherIdx = state.weatherIdx;
-      // Force Storm Weather (暴雨) during Boss Time!
-      state.weatherIdx = 3;
-      state.targetWindX = WEATHER_STATES[3].wind;
-      state.lightningFlash = 0.3;
-      const boss = spawnEnemy('aircraftCarrier', L.worldW + 135, L.seaY, true);
-      if (boss) state.bossEntityId = boss.id;
+      enterBossTime();
     }
   } else {
     // Keep Storm Weather locked throughout Boss Time
@@ -1838,11 +1845,12 @@ function updateHudDirty() {
     dom.enemyCapText.textContent = enemyStr;
   }
 
-  // Live 3-Stage Firepower Multiplier Badge
+  // Live 3-Stage Firepower Multiplier Badge (Boss Time: 3x Firepower + 2x Fire Rate!)
   const fp = state.firepowerMult || 1;
-  if (hudCache.fp !== fp && dom.firepowerBadge) {
-    hudCache.fp = fp;
-    dom.firepowerBadge.textContent = `火力 ×${fp}`;
+  const fpKey = `${fp}_${state.bossActive ? 1 : 0}`;
+  if (hudCache.fpKey !== fpKey && dom.firepowerBadge) {
+    hudCache.fpKey = fpKey;
+    dom.firepowerBadge.textContent = state.bossActive ? `火力 ×${fp} · 2×速` : `火力 ×${fp}`;
     dom.firepowerBadge.classList.toggle('lv2', fp === 2);
     dom.firepowerBadge.classList.toggle('lv3', fp === 3);
   }
@@ -1876,7 +1884,7 @@ function updateHudDirty() {
       }
       const rem = Math.max(0, BOSS_CYCLE_SEC - state.bossCycleElapsed);
       const pct = Math.min(100, Math.round((state.bossCycleElapsed / BOSS_CYCLE_SEC) * 100));
-      const lbl = 'BOSS 進度 · 航空母艦';
+      const lbl = 'BOSS 進度 · 航空母艦（點擊召喚）';
       const val = formatTime(rem);
       if (hudCache.bossLbl !== lbl) { hudCache.bossLbl = lbl; dom.bossBarLabel.textContent = lbl; }
       if (hudCache.bossVal !== val) { hudCache.bossVal = val; dom.bossBarValue.textContent = val; }
@@ -2042,6 +2050,14 @@ dom.pauseRestartBtn.addEventListener('click', restartGame);
 dom.restartBtn.addEventListener('click', restartGame);
 dom.soundBtn.addEventListener('click', toggleSound);
 dom.speedBtn.addEventListener('click', toggleSpeed);
+if (dom.bossProgressBar) {
+  dom.bossProgressBar.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+  dom.bossProgressBar.addEventListener('click', (e) => {
+    e.stopPropagation();
+    sound.init();
+    enterBossTime();
+  });
+}
 
 // ============================================================
 // BOOTSTRAP & MAIN LOOP

@@ -466,6 +466,8 @@ function drawFighterJet(ctx, e, elapsed, flash) {
 // 4. ENLARGED DRONE UNIT (放大版蜂群無人機 — 3 個為一機種)
 // ============================================================
 function drawDroneUnit(ctx, e, elapsed, flash) {
+  ctx.save();
+  ctx.scale(1.38, 1.38);
   // Sleek enlarged dark-carbon delta-wing UAV
   ctx.fillStyle = flash ? '#fff3d6' : '#3a4450';
   ctx.strokeStyle = INK;
@@ -514,6 +516,7 @@ function drawDroneUnit(ctx, e, elapsed, flash) {
   ctx.moveTo(22, -pH);
   ctx.lineTo(22, pH);
   ctx.stroke();
+  ctx.restore();
 }
 
 // ============================================================

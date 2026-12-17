@@ -64,11 +64,23 @@
       color: #fff3d6;
       font-size: 11px;
       font-weight: 800;
-      pointer-events: none;
+      pointer-events: auto;
+      cursor: pointer;
+      user-select: none;
+      transition: transform 0.12s ease, border-color 0.18s ease, background 0.18s ease;
+    }
+    .boss-progress-bar:not(.boss-active):hover {
+      border-color: rgba(255, 213, 130, 0.95);
+      background: rgba(54, 30, 14, 0.92);
+      transform: scale(1.02);
+    }
+    .boss-progress-bar:not(.boss-active):active {
+      transform: scale(0.98);
     }
     .boss-progress-bar.boss-active {
       background: rgba(48, 14, 14, 0.9);
       border-color: rgba(255, 112, 67, 0.85);
+      cursor: default;
     }
     .boss-bar-head {
       display: flex;
@@ -156,7 +168,7 @@
       </div>
 
       <!-- 2-Minute Boss Cycle Progress Bar / Carrier Boss HP & Cage Shield -->
-      <div id="bossProgressBar" class="boss-progress-bar">
+      <div id="bossProgressBar" class="boss-progress-bar" title="點擊直接進入航空母艦 Boss 時間">
         <div class="boss-bar-head">
           <span id="bossBarLabel">BOSS 進度 · 航空母艦</span>
           <span id="bossBarValue">02:00</span>
@@ -292,6 +304,6 @@
     </div>
   </div>
 
-  <script type="module" src="/infinite-3-stone/game_infinite3.js?v=1.6"></script>
+  <script type="module" src="/infinite-3-stone/game_infinite3.js?v=1.7"></script>
 </body>
 </html>

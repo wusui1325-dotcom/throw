@@ -25,7 +25,7 @@ export function pickRushSpawnY(cfg, L) {
 }
 
 function startCarrierLaunchWindow(e) {
-  e.carrierLaunchTimer = 2.0;
+  e.carrierLaunchTimer = 5.0;
   e.carrierShieldRetracted = true;
   e.sqReleasedCount = 0;
   e.carrierHasLaunchedOnce = true;
@@ -76,26 +76,26 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
         e.x += (parkX - e.x) * Math.min(1, dt * 3.5);
 
         if ((e.carrierLaunchTimer || 0) > 0) {
-          // Mechanism 2 active (2.0s): Retract Special Iron Cage & release 5 squadrons!
+          // Mechanism 2 active (5.0s window): Retract Special Iron Cage & release 5 squadrons!
           e.carrierLaunchTimer = Math.max(0, e.carrierLaunchTimer - dt);
           e.carrierShieldRetracted = true;
           e.carrierShieldAnim = Math.max(0, (e.carrierShieldAnim ?? 1) - dt * 4.8);
 
           e.sqReleasedCount = e.sqReleasedCount || 0;
-          while (e.sqReleasedCount < 5 && e.carrierLaunchTimer <= 1.92 - e.sqReleasedCount * 0.42) {
+          while (e.sqReleasedCount < 5 && e.carrierLaunchTimer <= 4.85 - e.sqReleasedCount * 0.95) {
             e.sqReleasedCount += 1;
             if (fx.launchCarrierSquadron) fx.launchCarrierSquadron(e, e.sqReleasedCount);
           }
 
           if (e.carrierLaunchTimer <= 0) {
             e.carrierShieldRetracted = false;
-            e.carrierLaunchCooldown = 7.0;
+            e.carrierLaunchCooldown = 12.0;
           }
         } else {
-          // Mechanism 1 active: Deploy Special Iron Cage & count down 7s (or squad wipe!)
+          // Mechanism 1 active: Deploy Special Iron Cage & count down 12s (or squad wipe!)
           e.carrierShieldRetracted = false;
           e.carrierShieldAnim = Math.min(1, (e.carrierShieldAnim ?? 1) + dt * 4.2);
-          e.carrierLaunchCooldown = Math.max(0, (e.carrierLaunchCooldown ?? 7.0) - dt);
+          e.carrierLaunchCooldown = Math.max(0, (e.carrierLaunchCooldown ?? 12.0) - dt);
 
           const squadWiped = e.carrierHasLaunchedOnce && aliveCarrierAttackers === 0;
           if (e.carrierLaunchCooldown <= 0 || squadWiped) {
@@ -221,28 +221,49 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
     // ========================================================
     if (e.cfg.air) {
       let radarJukeDir = 0;
-      // Radar Plane Guidance: subtle evasive body-movement ("身法略微躲避") for all aircraft!
+      // Enhanced Radar Plane Guidance: agile multi-projectile threat evasion for all aircraft!
       if (hasAliveRadar && !e.crashing && !e.descendingToTower) {
         const projs = state.playerProjs || [];
-        let nearestThreatDist = Infinity;
-        let threatPredY = e.y;
+        let threatCount = 0;
+        let upRisk = 0;
+        let downRisk = 0;
+        let nearestDist = Infinity;
+        let nearestPredY = e.y;
+
         for (let pIdx = 0; pIdx < projs.length; pIdx++) {
           const p = projs[pIdx];
           if (p.vx <= 30) continue;
           const dxP = e.x - p.x;
-          if (dxP < 12 || dxP > 215) continue;
+          if (dxP < 8 || dxP > 340) continue;
           const tHit = dxP / Math.max(120, p.vx);
           const predY = p.y + p.vy * tHit + 0.5 * 520 * tHit * tHit;
-          if (Math.abs(predY - e.y) < 42 && dxP < nearestThreatDist) {
-            nearestThreatDist = dxP;
-            threatPredY = predY;
+          const dy = predY - e.y;
+          if (Math.abs(dy) < 66) {
+            threatCount++;
+            const w = (1 - dxP / 350) * (1 - Math.abs(dy) / 72);
+            if (dy <= 0) upRisk += w;
+            else downRisk += w;
+            if (dxP < nearestDist) {
+              nearestDist = dxP;
+              nearestPredY = predY;
+            }
           }
         }
-        if (nearestThreatDist < Infinity) {
-          radarJukeDir = (e.y <= threatPredY) ? -1 : 1;
-          // Slight evasive nudge — nimble but not impossible to hit
-          const jukeSpeed = e.cfg.isAircraft ? 102 : 58;
+        if (threatCount > 0) {
+          // Pick the clearer vertical lane, respecting sky-band margins so units never pin to edges
+          const nearTop = e.cruiseY <= airBand.minY + 28;
+          const nearBot = e.cruiseY >= airBand.maxY - 28;
+          if (nearTop) radarJukeDir = 1;
+          else if (nearBot) radarJukeDir = -1;
+          else if (Math.abs(upRisk - downRisk) > 0.08) radarJukeDir = upRisk > downRisk ? 1 : -1;
+          else radarJukeDir = (e.y <= nearestPredY) ? -1 : 1;
+
+          const jukeSpeed = e.cfg.isAircraft ? 235 : 125;
           e.cruiseY = clamp(e.cruiseY + radarJukeDir * jukeSpeed * dt, airBand.minY, airBand.maxY);
+          // Slight evasive micro-brake/weave on imminent impact
+          if (e.cfg.isAircraft && nearestDist < 150) {
+            e.x = Math.min(L.worldW - 20, e.x + 36 * dt);
+          }
         }
       }
 
@@ -255,11 +276,11 @@ export function stepRushEnemiesAI(state, L, dt, enemyDt, getWaveY, fx) {
           e.surgeVx = 0;
         }
         const desiredY = e.cruiseY + Math.sin(e.bobPhase) * 4;
-        e.y += (desiredY - e.y) * Math.min(1, dt * (radarJukeDir !== 0 ? 9.0 : 6.5));
+        e.y += (desiredY - e.y) * Math.min(1, dt * (radarJukeDir !== 0 ? 15.0 : 6.5));
         const targetPitch = e.descendingToTower
           ? -0.18
-          : (radarJukeDir !== 0 ? radarJukeDir * 0.16 : Math.cos(e.bobPhase) * 0.04);
-        e.listAngle = (e.listAngle || 0) + (targetPitch - (e.listAngle || 0)) * Math.min(1, dt * 7);
+          : (radarJukeDir !== 0 ? radarJukeDir * 0.28 : Math.cos(e.bobPhase) * 0.04);
+        e.listAngle = (e.listAngle || 0) + (targetPitch - (e.listAngle || 0)) * Math.min(1, dt * 10);
       } else {
         stepAirshipPhysics(e, e.cruiseY, dt, towerRightEdge - 40, L.worldW + 220, state.windX || 0);
 
